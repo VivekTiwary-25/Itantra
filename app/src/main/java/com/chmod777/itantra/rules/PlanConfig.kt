@@ -1,0 +1,84 @@
+package com.chmod777.itantra.rules
+
+/**
+ * Every tunable number that decides how the app behaves towards people, in one place.
+ * Wire formats and radio limits live in `ProtocolConfig`; nothing here changes a frame.
+ *
+ * Plain Kotlin with no Android imports, so the same rules run on a phone and in a simulation.
+ */
+data class PlanConfig(
+    // --- A helper's promise has a time limit ---
+    /** The helper is asked "Still going?" this long after accepting, and after each yes. */
+    val helperPromptAfterMs: Long = 3 * MINUTE,
+    /** No answer to that question for this long releases the helper. */
+    val helperAnswerWindowMs: Long = 1 * MINUTE,
+    /** A lost connection becomes "out of contact" after this long, and asking starts again. */
+    val helperOutOfContactAfterMs: Long = 1 * MINUTE,
+
+    // --- Asking ---
+    /** How long an SOS actively asks people before it only signals quietly. */
+    val sosAskingMs: Long = 15 * MINUTE,
+
+    /** Normal phones asked at the start. First responders are always asked at once, all of them. */
+    val askFirstNormal: Int = 3,
+    val askWiderAtMs: Long = 10 * SECOND,
+    val askWiderNormal: Int = 8,
+    val askMoreAtMs: Long = 40 * SECOND,
+    val askMoreEveryMs: Long = 30 * SECOND,
+    val askMoreNormal: Int = 5,
+
+    // --- The order of the incoming list ---
+    /** A helper who has not arrived after this long no longer counts as "on the way". */
+    val helperSlowAfterMs: Long = 5 * MINUTE,
+    /** Waiting this long moves a person up one signal band. */
+    val waitPerBandMs: Long = 3 * MINUTE,
+
+    // --- SOS sounds, normal user ---
+    val sosSoundGapMs: Long = 1 * MINUTE,
+    val sosSoundsPerWindow: Int = 3,
+    val sosSoundWindowMs: Long = 15 * MINUTE,
+    /** Another SOS from the same person within this long updates the notification silently. */
+    val samePersonQuietMs: Long = 60 * MINUTE,
+    val muteAllSosMs: Long = 60 * MINUTE,
+
+    // --- SOS alarm, first responder ---
+    val alarmSecondAfterMs: Long = 1 * MINUTE,
+    val alarmThenEveryMs: Long = 3 * MINUTE,
+    val alarmForMs: Long = 15 * MINUTE,
+    val alarmNewPeopleGapMs: Long = 1 * MINUTE,
+    val helpingToneMs: Long = 2 * SECOND,
+
+    // --- Message sounds ---
+    val personQuietMs: Long = 60 * SECOND,
+    val appSounds: Int = 5,
+    val appSoundWindowMs: Long = 3 * MINUTE,
+    val burstVibrateEveryMs: Long = 1 * MINUTE,
+    val burstEndsAfterMs: Long = 3 * MINUTE,
+    /** Burst mode ends when fewer than this many messages came in during that time. */
+    val burstEndsBelow: Int = 3,
+
+    // --- A priority person's ring ---
+    val ringForMs: Long = 1 * MINUTE,
+    val ringPauseMs: Long = 2 * MINUTE,
+    val ringTimes: Int = 5,
+
+    // --- Clashes ---
+    /** While the user dictates, only a first responder alarm may break in, and only after this. */
+    val dictationHoldMs: Long = 20 * SECOND,
+
+    // --- The incoming list ---
+    /** Finished entries are cleared once the list is longer than this. Open ones never are. */
+    val sosListKeep: Int = 200,
+    /** Past this many open SOS a new one is not added. An open one is still never dropped. */
+    val sosListMaxOpen: Int = 2_000,
+
+    // --- The 6-digit code ---
+    /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */
+    val maxCodeRunsPerSos: Int = 10,
+) {
+    companion object {
+        private const val SECOND = 1_000L
+        private const val MINUTE = 60_000L
+        val DEFAULT = PlanConfig()
+    }
+}
