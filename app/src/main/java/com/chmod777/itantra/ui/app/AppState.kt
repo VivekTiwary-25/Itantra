@@ -382,7 +382,7 @@ internal class AppState(
     }
 
     /** Only ever called from a tap on CODES MATCH IN PERSON. */
-    fun markSosVerified(sosIdHex: String) = sos.markNearbyVerified(sosIdHex)
+    fun markSosVerified(sosIdHex: String, code: String) = sos.markNearbyVerified(sosIdHex, code)
 
     fun sendSosChat(sosIdHex: String) {
         val text = sosDraft.trim()

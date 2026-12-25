@@ -39,7 +39,11 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var round = 0
         var words = SosWords(-1, "en", null, "")
         var phase = Phase.OFFERED
+        /** As told by the sender's own phone. */
         var help = HelpState.NOBODY
+        /** What only the Bluetooth signal says, when that is something else. */
+        var hint: HelpState? = null
+        val shownHelp get() = hint ?: help
         var comingSinceMs: Long? = null
         var signal: SignalBand? = null
         var lastHeardMs = 0L
@@ -69,6 +73,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     private val perPeer = SlidingWindowLimiter(60_000, config.maxSosRequestsPerPeerPerMinute)
     private val perPhone = SlidingWindowLimiter(60_000, s.plan.sosNewPerMinute)
     private val chatLimiter = SlidingWindowLimiter(60_000, s.plan.sosChatPerMinute)
+    private val frames = SlidingWindowLimiter(60_000, s.plan.sosFramesPerMinute)
+    private val syncs = SlidingWindowLimiter(60_000, s.plan.sosSyncsPerMinute)
+    private val wordSaves = SlidingWindowLimiter(60_000, s.plan.sosWordsPerMinute)
+    private val signalRings = SlidingWindowLimiter(s.plan.signalRingGapMs, 1)
 
     val state = MutableStateFlow<List<IncomingSos>>(emptyList())
     val needsTime: Boolean get() = entries.values.any { it.isOpen }
@@ -143,8 +151,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     }
 
     /** Matching on this phone alone stops no timer: only the person who asked can say who arrived. */
-    fun codesMatch(hex: String) {
-        val e = entries[hex]?.takeIf { it.phase == Phase.ACTIVE } ?: return
+    fun codesMatch(hex: String, code: String) {
+        val e = entries[hex]?.takeIf { it.phase == Phase.ACTIVE && it.code?.code == code } ?: return
         e.trust = SosTrustState.NEARBY_DEVICE_VERIFIED
         save(e)
         publish()
@@ -180,6 +188,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         e.secret = null
         e.code = null
         e.help = HelpState.NOBODY
+        e.hint = null
         e.comingSinceMs = null
     }
 
@@ -195,7 +204,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             e.signal = phone?.signalDbm?.let { SignalBand.of(it, s.plan) }
             if (phone != null || e.sessionKey in linked) e.lastHeardMs = now
             // The signal is a hint for people who are not in contact. A real connection says more.
-            if (phone != null && phone.sosOpen && e.sessionKey !in linked && !e.onTheWay && e.phase != Phase.ACTIVE) setHelp(e, phone.help)
+            if (phone != null && phone.sosOpen && e.sessionKey !in linked && !e.onTheWay && e.phase != Phase.ACTIVE) setHint(e, phone.help)
             if (e.phase == Phase.ACCEPTED_WAITING && now - e.acceptedAtMs >= s.plan.acceptReachMs) {
                 stopHelping(e, Phase.OFFERED)
                 e.couldNotReach = true
@@ -270,11 +279,11 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             }
             return
         }
-        if (e == null || e.sessionKey != key) return
+        if (e == null || e.sessionKey != key || !frames.tryAcquire(key, s.now)) return
         when (frame) {
             is SosWordsFrame -> if (frame.sequence > e.words.sequence) {
                 e.words = SosWords(frame.sequence, frame.language, frame.category, frame.text)
-                save(e)
+                if (wordSaves.tryAcquire(key, s.now)) save(e)
             }
             is SosStateFrame -> onState(e, frame.help)
             is SosBlockTagFrame -> if (e.personKey == null) {
@@ -283,7 +292,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.blocked = s.people.isBlocked(tag)
                 if (e.waitForTagUntilMs != null) announce(e) else save(e)
             }
-            is SosSyncFrame -> if (e.phase == Phase.ACTIVE) {
+            is SosSyncFrame -> if (e.phase == Phase.ACTIVE && syncs.tryAcquire(key, s.now)) {
                 e.chat.filter { it.fromMe && it.sequence >= frame.nextSequence }.forEach { s.post(key, chatFrame(e, it)) }
             }
             is SosChatFrame -> if (e.phase == Phase.ACTIVE && frame.sequence >= e.expected && chatLimiter.tryAcquire(hex, s.now)) {
@@ -322,7 +331,9 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val known = entries[hex]
         if (known == null) {
             if (receiving() == SosReceiving.OFF) return
-            if (entries.values.count { it.isOpen && !it.blocked } >= s.plan.sosListMaxOpen || !perPhone.tryAcquire("new", s.now)) return
+            if (!perPhone.tryAcquire("new", s.now) || !makeRoom()) return
+            // A phone has one SOS at a time, and ends the last one before it starts the next.
+            entries.values.filter { it.sessionKey == key && it.phase == Phase.OFFERED }.forEach(::lose)
         } else if (known.phase == Phase.ENDED) return
         val e = known ?: Entry(hex, frame.incidentPublicKey, s.now - frame.ageMs, s.clock.wallMs() - frame.ageMs).also {
             it.words = SosWords(-1, frame.language, null, "")
@@ -345,6 +356,22 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         save(e)
         publish()
         s.metrics.record("sos_offer_rx", mapOf("link" to handle.linkId))
+    }
+
+    private fun lose(e: Entry) {
+        stopHelping(e, Phase.LOST)
+        e.waitForTagUntilMs = null
+        save(e)
+    }
+
+    /** With a full list, the oldest one that nobody here touched and whose phone has gone silent is shown as lost. It comes back when heard again. */
+    private fun makeRoom(): Boolean {
+        val open = entries.values.filter { it.isOpen && !it.blocked }
+        if (open.size < s.plan.sosListMaxOpen) return true
+        val linked = s.radio.sessions().map { it.peerSessionKey }.toSet()
+        val silent = open.filter { it.phase == Phase.OFFERED && it.sessionKey !in linked && s.now - it.lastHeardMs >= s.plan.sosSilentMs }.minByOrNull { it.lastHeardMs }
+        lose(silent ?: return false)
+        return true
     }
 
     /** The user may see and hear it now, unless they blocked this person. */
@@ -387,12 +414,25 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     }
 
     private fun setHelp(e: Entry, help: HelpState) {
-        val before = e.help
-        if (before == help) return
+        val before = e.shownHelp
         e.help = help
+        e.hint = null
+        if (before != help) helpChanged(e, before, help, ring = true)
+    }
+
+    /** Good enough for the words and the order in the list. Whether this phone may help is never decided by it. */
+    private fun setHint(e: Entry, help: HelpState) {
+        val before = e.shownHelp
+        e.hint = help.takeIf { it != e.help }
+        if (before != help) helpChanged(e, before, help, ring = false)
+    }
+
+    private fun helpChanged(e: Entry, before: HelpState, help: HelpState, ring: Boolean) {
         e.comingSinceMs = if (help == HelpState.COMING) s.now else null
         val wasCovered = before == HelpState.COMING || before == HelpState.HERE
-        if (wasCovered && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT) && e.phase == Phase.OFFERED && e.visible) {
+        if (wasCovered && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT) && e.phase == Phase.OFFERED && e.visible &&
+            (ring || signalRings.tryAcquire(e.hex, s.now))
+        ) {
             s.events.tryEmit(SosEvent.NeedsHelpAgain(e.hex))
         }
     }
@@ -433,16 +473,16 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val now = s.now
         val open = order.sort(
             entries.values.filter { it.isOpen && it.visible }.map { e ->
-                SosListItem(e.hex, e.help, e.comingSinceMs?.let { now - it } ?: 0, e.signal, now - e.startedAtMs)
+                SosListItem(e.hex, e.shownHelp, e.comingSinceMs?.let { now - it } ?: 0, e.signal, now - e.startedAtMs)
             },
         ).map { entries.getValue(it.id) }
         state.value = (open + entries.values.filter { !it.isOpen && it.visible }.reversed()).map { e ->
             if (e.sessionKey?.let(s.people::isRealApp) == true) e.realApp = true
             IncomingSos(
                 sosIdHex = e.hex, personKey = e.personKey, words = e.words, startedAtMs = e.startedAtMs, phase = e.phase,
-                help = e.help, comingSinceMs = e.comingSinceMs, signal = e.signal, trust = e.trust, shortAuthString = e.code?.code,
+                help = e.shownHelp, comingSinceMs = e.comingSinceMs, signal = e.signal, trust = e.trust, shortAuthString = e.code?.code,
                 chat = e.chat.toList(), stillGoingDueAtMs = e.goingDueMs, arrived = e.arrived, couldNotReach = e.couldNotReach,
-                realApp = e.realApp,
+                realApp = e.realApp, helpIsHint = e.hint != null,
             )
         }
     }

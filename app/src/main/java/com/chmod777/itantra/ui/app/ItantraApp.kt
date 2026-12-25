@@ -484,7 +484,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         draft = state.sosDraft,
                         onDraftChange = { state.sosDraft = it },
                         onSend = { state.sendSosChat(sos.sosIdHex) },
-                        onMarkVerified = { state.markSosVerified(sos.sosIdHex) },
+                        onMarkVerified = { sos.shortAuthString?.let { state.markSosVerified(sos.sosIdHex, it) } },
                         onBack = ::pop,
                         onHoldStart = startListening,
                         onHoldEnd = { stopListening(SOS_CHAT, it) },
@@ -493,7 +493,9 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         actions = {
                             AskerActions(
                                 helperHere = sos.help == HelpState.HERE,
+                                comingSinceMs = sos.helperSinceMs,
                                 onHelperHere = state::markHelperHere,
+                                onAskOthers = state::askLoudlyAgain,
                                 onEnd = {
                                     state.cancelSos()
                                     resetToMain()
@@ -570,7 +572,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         draft = state.sosDraft,
                         onDraftChange = { state.sosDraft = it },
                         onSend = { state.sendSosChat(offer.sosIdHex) },
-                        onMarkVerified = { state.markSosVerified(offer.sosIdHex) },
+                        onMarkVerified = { offer.shortAuthString?.let { state.markSosVerified(offer.sosIdHex, it) } },
                         onBack = ::pop,
                         onHoldStart = startListening,
                         onHoldEnd = { stopListening(SOS_CHAT, it) },

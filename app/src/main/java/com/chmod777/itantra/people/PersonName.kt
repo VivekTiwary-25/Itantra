@@ -1,6 +1,7 @@
 package com.chmod777.itantra.people
 
 import com.chmod777.itantra.identity.IdentityCapsuleV1
+import java.text.Normalizer
 
 /**
  * A name that comes from another phone is chosen by whoever made it. Line breaks would let it fake a
@@ -8,7 +9,7 @@ import com.chmod777.itantra.identity.IdentityCapsuleV1
  * to the same 32 characters as every other name in the app.
  */
 fun safePersonName(name: String): String = name
-    .filterNot { it in DIRECTION_MARKS }
+    .filterNot(::isInvisible)
     // A space, not nothing: a name that tried to break across two lines reads as the one run of words it is.
     .map { if (it.isISOControl() || it == '\u2028' || it == '\u2029') ' ' else it }
     .joinToString("")
@@ -23,4 +24,11 @@ fun ownPersonName(name: String): String {
     return cut.trim()
 }
 
-private val DIRECTION_MARKS = "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069".toSet()
+/** Two names a person would read as the same one. */
+fun looksLikeSameName(a: String, b: String): Boolean = bare(a) == bare(b)
+
+private fun bare(name: String) = Normalizer.normalize(name, Normalizer.Form.NFKC)
+    .filterNot { it.category == CharCategory.FORMAT || it.isWhitespace() }.lowercase()
+
+/** Direction marks, zero-width spaces and the like. The two joiners stay: Indian scripts need them. */
+private fun isInvisible(c: Char) = c.category == CharCategory.FORMAT && c != '\u200C' && c != '\u200D'

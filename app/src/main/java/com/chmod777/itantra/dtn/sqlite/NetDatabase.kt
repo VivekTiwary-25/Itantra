@@ -93,6 +93,10 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE contacts ADD COLUMN block_tag TEXT")
             db.execSQL("ALTER TABLE contacts ADD COLUMN real_app INTEGER NOT NULL DEFAULT 0")
+            if (oldVersion == 2) {
+                db.execSQL("ALTER TABLE sos ADD COLUMN chat_from INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sos ADD COLUMN expected INTEGER NOT NULL DEFAULT 0")
+            }
             createBlocks(db)
         }
     }
@@ -109,7 +113,8 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             """CREATE TABLE sos (sos_id TEXT PRIMARY KEY, mine INTEGER NOT NULL, public_key BLOB NOT NULL, signing_seed BLOB,
                cancel_signature BLOB, person_key TEXT, words_sequence INTEGER NOT NULL, words_language TEXT NOT NULL,
                words_category TEXT, words_text TEXT NOT NULL, started_wall INTEGER NOT NULL, ended_wall INTEGER,
-               phase TEXT NOT NULL, arrived INTEGER NOT NULL, verified INTEGER NOT NULL, resume_secret BLOB)""",
+               phase TEXT NOT NULL, arrived INTEGER NOT NULL, verified INTEGER NOT NULL, resume_secret BLOB,
+               chat_from INTEGER NOT NULL DEFAULT 0, expected INTEGER NOT NULL DEFAULT 0)""",
         )
         // Lines are only ever added. RESTRICT: an SOS that has a chat cannot be removed at all.
         db.execSQL(
@@ -439,6 +444,8 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             put("arrived", sos.arrived)
             put("verified", sos.verified)
             put("resume_secret", sos.resumeSecret)
+            put("chat_from", sos.chatFrom)
+            put("expected", sos.expected)
         }
         // Never REPLACE: that would delete the row first, and its chat holds on to it.
         if (db.update("sos", values, "sos_id=?", arrayOf(sos.sosIdHex)) == 0) db.insertOrThrow("sos", null, values)
@@ -483,6 +490,8 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         verified = c.int("verified") != 0,
         resumeSecret = c.blobOrNull("resume_secret"),
         lines = lines[c.str("sos_id")].orEmpty(),
+        chatFrom = c.long("chat_from"),
+        expected = c.long("expected"),
     )
 
     override fun <T> transaction(block: () -> T): T {

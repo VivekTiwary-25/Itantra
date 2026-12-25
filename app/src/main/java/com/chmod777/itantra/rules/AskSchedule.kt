@@ -32,4 +32,14 @@ class AskSchedule(private val config: PlanConfig) {
         val nearest = free.filter { it.receiving == SosReceiving.NORMAL }.sortedByDescending { it.signalDbm ?: Int.MIN_VALUE }
         return responders + nearest.take((normalLimitAt(askingForMs) - normalAsked).coerceAtLeast(0))
     }
+
+    /**
+     * The order in which phones that still have to be reached get a connection: responders and normal
+     * phones in turn, and responders drawn by lot, so that faked signals cannot keep the real ones out.
+     */
+    fun mix(toReach: List<AskCandidate>): List<AskCandidate> {
+        val (responders, normal) = toReach.partition { it.receiving == SosReceiving.FIRST_RESPONDER }
+        val drawn = responders.shuffled()
+        return (0 until maxOf(drawn.size, normal.size)).flatMap { listOfNotNull(drawn.getOrNull(it), normal.getOrNull(it)) }
+    }
 }

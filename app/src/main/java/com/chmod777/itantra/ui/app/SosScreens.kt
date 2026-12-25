@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.sos.HelperPromise
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
@@ -358,8 +359,18 @@ internal fun SosChatScreen(
 
 /** For the person who asked. Only they can say that help arrived, and only they can end the SOS. */
 @Composable
-internal fun AskerActions(helperHere: Boolean, onHelperHere: () -> Unit, onEnd: () -> Unit) {
+internal fun AskerActions(helperHere: Boolean, comingSinceMs: Long?, onHelperHere: () -> Unit, onAskOthers: () -> Unit, onEnd: () -> Unit) {
     var ending by remember { mutableStateOf(false) }
+    val now by produceState(SystemClock.elapsedRealtime(), comingSinceMs) {
+        while (true) {
+            value = SystemClock.elapsedRealtime()
+            delay(5_000)
+        }
+    }
+    if (!helperHere && comingSinceMs != null && now - comingSinceMs >= PlanConfig.DEFAULT.offerOthersMs) {
+        Notice("They have not arrived yet. You can ask other people. This helper is then let go.")
+        ActionRow { SmallPill("Ask other people", Ink.sos, Color.White, onAskOthers, Modifier.weight(1f)) }
+    }
     ActionRow {
         if (!helperHere) SmallPill("Helper is here", Ink.gold, Ink.onGold, onHelperHere, Modifier.weight(1f))
         SmallPill("End SOS", Ink.surfaceRaised, Ink.text, { ending = true }, Modifier.weight(1f))

@@ -60,7 +60,7 @@ class PassCheck(
     private val builtWallMs: Long = 0,
 ) {
     /** True when the phone at the other end of [channel] holds a good pass and the key that goes with it. */
-    fun isReal(pass: ByteArray, proof: ByteArray, channel: ByteArray, nowWallMs: Long, ownPass: ByteArray?): Boolean {
+    fun isReal(pass: ByteArray, proof: ByteArray, channel: ByteArray, theyCalled: Boolean, nowWallMs: Long, ownPass: ByteArray?): Boolean {
         val read = AppPass.read(pass, issuers) ?: return false
         // My own pass, sent back to me.
         if (ownPass != null && ownPass.size == AppPass.SIZE && AppPass.read(ownPass, issuers)?.holder.contentEquals(read.holder)) return false
@@ -69,7 +69,7 @@ class PassCheck(
         return runCatching {
             Signature.getInstance("SHA256withECDSA").run {
                 initVerify(publicKey(read.holder))
-                update(proofBytes(channel))
+                update(proofBytes(channel, theyCalled))
                 verify(proof)
             }
         }.getOrDefault(false)
@@ -78,7 +78,8 @@ class PassCheck(
     companion object {
         private const val DAY_MS = 24L * 60 * 60_000
 
-        fun proofBytes(channel: ByteArray): ByteArray = Domains.PASS_PROOF + channel
+        /** Says which end of the connection is speaking, so that a phone's own proof cannot be sent back to it. */
+        fun proofBytes(channel: ByteArray, byCaller: Boolean): ByteArray = Domains.PASS_PROOF + channel + (if (byCaller) 1 else 0).toByte()
 
         fun rawKey(key: PublicKey): ByteArray {
             val point = (key as ECPublicKey).w

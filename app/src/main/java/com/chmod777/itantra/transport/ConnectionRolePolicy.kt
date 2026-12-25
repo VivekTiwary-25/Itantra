@@ -90,13 +90,18 @@ class SlidingWindowLimiter(private val windowMs: Long, private val maxEvents: In
         val queue = prune(key, nowMs)
         if (queue.size >= maxEvents) return false
         queue.addLast(nowMs)
+        events[key] = queue
         return true
     }
 
+    private companion object { const val MAX_KEYS = 4_096 }
+
+    /** What still counts for [key]. Queues are never kept empty. */
     private fun prune(key: String, nowMs: Long): ArrayDeque<Long> {
-        val queue = events.getOrPut(key) { ArrayDeque() }
+        if (events.size >= MAX_KEYS) events.values.removeIf { nowMs - it.last() >= windowMs }
+        val queue = events[key] ?: return ArrayDeque()
         while (queue.isNotEmpty() && nowMs - queue.first() >= windowMs) queue.removeFirst()
-        if (events.size > 4_096) events.entries.removeIf { it.value.isEmpty() }
+        if (queue.isEmpty()) events.remove(key)
         return queue
     }
 }

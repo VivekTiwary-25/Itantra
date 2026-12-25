@@ -38,6 +38,8 @@ data class OutgoingSosState(
     val chat: List<SosChatLine>,
     /** The helper's app showed a good pass. It says nothing about the person. */
     val helperRealApp: Boolean = false,
+    /** When the present helper accepted. */
+    val helperSinceMs: Long? = null,
 ) {
     /** Someone accepted and is not lost. Only then may a screen say that someone is coming. */
     val someoneIsComing: Boolean get() = help == HelpState.COMING || help == HelpState.HERE
@@ -65,12 +67,15 @@ data class IncomingSos(
     val couldNotReach: Boolean,
     /** Their app showed a good pass. It says nothing about the person. */
     val realApp: Boolean = false,
+    /** [help] comes only from a Bluetooth signal, which anyone can fake. It may not take the button away. */
+    val helpIsHint: Boolean = false,
 ) {
     enum class Phase { OFFERED, ACCEPTED_WAITING, ACTIVE, DECLINED, ENDED, LOST }
 
     val isOpen: Boolean get() = phase != Phase.ENDED && phase != Phase.LOST
     val canAccept: Boolean
-        get() = (phase == Phase.OFFERED || phase == Phase.DECLINED) && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT)
+        get() = (phase == Phase.OFFERED || phase == Phase.DECLINED) && (helpIsHint || needsSomeone)
+    val needsSomeone: Boolean get() = help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT
 }
 
 /** Things that may deserve a sound or a card. The state flows carry everything else. */
@@ -136,6 +141,9 @@ class SavedSos(
     /** Shared by the sender and the helper, so that they find each other again after a restart. */
     val resumeSecret: ByteArray?,
     val lines: List<SosChatLine>,
+    /** Own SOS: the first of my lines the present helper may see, and the next line expected from them. */
+    val chatFrom: Long = 0,
+    val expected: Long = 0,
 )
 
 /** There is deliberately no way to change or remove a line. */

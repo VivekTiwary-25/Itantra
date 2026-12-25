@@ -30,8 +30,11 @@ class LinkSlots(private val config: PlanConfig) {
      * Connections to end now. Other phones connect to this one without asking, so the free places
      * are won back here. With [othersWaiting] a long visit also ends, or in a crowd the same few
      * phones would stay connected for ever and a message would never leave their circle.
+     * [sosWaiting]: someone with an SOS is near and has not been connected yet. The requests that
+     * are here already stay on the screen without a connection.
      */
-    fun toDrop(open: List<LinkSlot>, sosNearby: Boolean, othersWaiting: Boolean): List<String> {
+    fun toDrop(open: List<LinkSlot>, sosNearby: Boolean, othersWaiting: Boolean, sosWaiting: Boolean = false): List<String> {
+        if (sosWaiting && open.size >= config.maxLinks) (forSos(open) as? Decision.OpenAfterDropping)?.let { return listOf(it.id) }
         val ordinary = open.filter { !it.sos && !it.keep }.sortedByDescending { it.openForMs }
         val tooMany = (open.count { !it.sos } - ordinaryPlaces(sosNearby)).coerceAtLeast(0)
         val over = ordinary.filter { it.openForMs >= config.shortVisitMs }.take(tooMany)

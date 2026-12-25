@@ -57,14 +57,18 @@ internal class SosShared(
     fun post(key: String?, vararg frames: ProtocolFrame): Boolean {
         if (session(key) == null) return false
         val box = outboxes.getOrPut(key!!) {
-            Channel<ProtocolFrame>(Channel.UNLIMITED).also { channel ->
+            Channel<ProtocolFrame>(MAX_QUEUED).also { channel ->
                 scope.launch {
                     for (frame in channel) runCatching { session(key)?.sendFrame(frame) }
                         .onFailure { metrics.record("sos_send_failed", mapOf("frame" to frame.type.name)) }
                 }
             }
         }
-        frames.forEach { box.trySend(it) }
+        if (frames.any { !box.trySend(it).isSuccess }) {
+            // Leaving one out would show that phone a wrong state. A new connection starts from a clean one.
+            session(key)?.let { slow -> scope.launch { slow.close() } }
+            return false
+        }
         return true
     }
 
@@ -73,6 +77,8 @@ internal class SosShared(
     }
 
     companion object {
+        private const val MAX_QUEUED = 2_000
+
         /**
          * An SOS is named after its own signing key, so nobody else can send, change or end
          * something under the same name.
