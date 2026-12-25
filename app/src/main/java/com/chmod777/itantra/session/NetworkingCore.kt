@@ -12,6 +12,7 @@ import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.transport.LinkClosedException
+import com.chmod777.itantra.transport.LinkRole
 import com.chmod777.itantra.transport.PeerLink
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import com.chmod777.itantra.transport.TransportKind
@@ -40,6 +41,8 @@ interface SessionHandle : FrameSink {
     val handshakeHash: ByteArray
     val openedAtNs: Long
     val negotiatedMtu: Int?
+    /** Which of the two phones made the connection. Each side can say it of itself, and neither can say both. */
+    val weCalled: Boolean
     suspend fun close()
 }
 
@@ -133,6 +136,7 @@ class NetworkingCore(
             override val handshakeHash get() = secure.handshakeHash
             override val openedAtNs = clock.monotonicNs()
             override val negotiatedMtu get() = secure.link.negotiatedMtu
+            override val weCalled get() = secure.link.role == LinkRole.INITIATOR
             override suspend fun sendFrame(frame: ProtocolFrame) = secure.send(frame.encode())
             override suspend fun close() = secure.close()
         }
@@ -177,11 +181,12 @@ class NetworkingCore(
             if (e is kotlinx.coroutines.CancellationException) throw e
             metrics.record("session_closed", mapOf("link" to handle.linkId, "cause" to (e.message ?: e.javaClass.simpleName)))
         } finally {
+            // The channel is not closed: the loop may be just about to wait on it.
             roundLoop.cancel()
-            rounds.close()
             if (encounters[handle.peerSessionKey]?.first === handle) {
                 encounters.remove(handle.peerSessionKey)
                 roundRequests.remove(handle.peerSessionKey)
+                handshakeNs.remove(handle.peerSessionKey)
             }
             features.forEach { it.onSessionClosed(handle) }
             publishSessions(null, 0)

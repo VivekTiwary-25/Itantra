@@ -206,10 +206,22 @@ internal fun AddedCard(
             .background(Ink.surfaceRaised)
             .padding(start = 18.dp, end = 10.dp, top = 16.dp, bottom = 6.dp)
     ) {
-        Text("$name was added", color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            when {
+                added.blocked -> "$name was not added"
+                added.twoPhones -> "Two phones used your code"
+                else -> "$name was added"
+            },
+            color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold
+        )
         Spacer(Modifier.height(2.dp))
         Text(
-            if (added.scanned) "Verified. You met them in person." else "Not verified. Scan their code when you meet.",
+            when {
+                added.blocked -> "You blocked this person or their phone. To add them, unblock them first in Settings, under Blocked people."
+                added.twoPhones -> "$name was added first, but may not be the person you met. They are now Not verified. If you are together, scan again."
+                added.scanned -> "Verified. You met them in person."
+                else -> "Not verified. Scan their code when you meet."
+            },
             color = if (added.scanned) Ink.gold else Ink.muted, fontSize = 14.sp
         )
         added.older?.let { older ->
@@ -222,8 +234,10 @@ internal fun AddedCard(
             if (older.samePhone) TextButton(onClick = { onRemoveOlder(older) }) { Text("REMOVE THE OLD ENTRY", color = Ink.gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onUndo) { Text("UNDO", color = Ink.sosLight, fontWeight = FontWeight.SemiBold) }
-            TextButton(onClick = { naming = true }) { Text("EDIT NAME", color = Ink.text, fontWeight = FontWeight.SemiBold) }
+            if (!added.blocked) {
+                TextButton(onClick = onUndo) { Text(if (added.twoPhones) "REMOVE" else "UNDO", color = Ink.sosLight, fontWeight = FontWeight.SemiBold) }
+                TextButton(onClick = { naming = true }) { Text("EDIT NAME", color = Ink.text, fontWeight = FontWeight.SemiBold) }
+            }
             TextButton(onClick = onClose) { Text("OK", color = Ink.gold, fontWeight = FontWeight.SemiBold) }
         }
     }

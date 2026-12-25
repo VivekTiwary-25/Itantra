@@ -53,6 +53,8 @@ internal class AskerSide(private val s: SosShared) {
         val retryAt = HashMap<String, Long>()
         /** Connections that were given the SOS. Only these may answer it. */
         val askedSessions = HashSet<String>()
+        /** Those of them that surely have it. */
+        val receivedSessions = HashSet<String>()
         val declined = HashSet<String>()
 
         var helperKey: String? = null
@@ -62,6 +64,9 @@ internal class AskerSide(private val s: SosShared) {
         var trust: SosTrustState? = null
         var code: CodeExchange? = null
         var codeRuns = 0
+        val codeRunsBy = HashMap<String, Int>()
+        /** Helpers the user let go to ask others, and until when they may not accept again. */
+        val setAside = HashMap<String, Long>()
 
         val chat = ArrayList<SosChatLine>()
         var chatSequence = 0L
@@ -73,6 +78,8 @@ internal class AskerSide(private val s: SosShared) {
 
     private val schedule = AskSchedule(s.plan)
     private val chatLimiter = SlidingWindowLimiter(60_000, s.plan.sosChatPerMinute)
+    private val frames = SlidingWindowLimiter(60_000, s.plan.sosFramesPerMinute)
+    private val syncs = SlidingWindowLimiter(60_000, s.plan.sosSyncsPerMinute)
     private var incident: Incident? = null
     /** Ended SOS and the proof of it, for phones that were away when it ended. */
     private val ended = LinkedHashMap<String, ByteArray>()
@@ -96,6 +103,8 @@ internal class AskerSide(private val s: SosShared) {
                 sos.resumeSecret?.let { secret ->
                     own.helperKey = GONE
                     own.helperSecret = secret
+                    own.chatFrom[GONE] = sos.chatFrom
+                    own.expected[GONE] = sos.expected
                     own.promise = HelperPromise(s.plan, s.now).also { if (sos.arrived) it.arrived() else it.linkLost(s.now) }
                     own.trust = if (sos.verified) SosTrustState.NEARBY_DEVICE_VERIFIED else SosTrustState.ENCRYPTED_UNVERIFIED
                     own.toldHelp = help(own)
@@ -124,9 +133,13 @@ internal class AskerSide(private val s: SosShared) {
         publish()
     }
 
-    /** Asks everyone again. Only the sender can start this. */
+    /** Asks everyone again. Only the sender can start this. A helper who has not arrived makes way for it. */
     fun askLoudlyAgain() {
         val own = incident ?: return
+        if (own.promise?.stateAt(s.now) == HelperPromise.State.COMING) {
+            own.helperKey?.let { own.setAside[it] = s.now + s.plan.helperSetAsideMs }
+            release(own)
+        }
         own.round = (own.round + 1).coerceAtMost(SosOfferFrame.MAX_ROUND)
         own.roundAtMs = s.now
         own.askingSinceMs = s.now
@@ -158,8 +171,9 @@ internal class AskerSide(private val s: SosShared) {
         publish()
     }
 
-    fun codesMatch() {
-        val own = incident?.takeIf { it.helperKey != null } ?: return
+    /** [code] is what was on the screen. The helper may have changed in the moment before the tap. */
+    fun codesMatch(code: String) {
+        val own = incident?.takeIf { it.helperKey != null && it.code?.code == code } ?: return
         own.trust = SosTrustState.NEARBY_DEVICE_VERIFIED
         helperIsHere()
     }
@@ -182,7 +196,11 @@ internal class AskerSide(private val s: SosShared) {
         return targets - linked
     }
 
-    fun keeps(): Set<String> = setOfNotNull(incident?.helperShortId)
+    /** The helper, and phones that are just being given the SOS. */
+    fun keeps(): Set<String> {
+        val own = incident ?: return emptySet()
+        return own.asked.filter { !it.value.confirmed && it.value.sessionKey != null }.keys + listOfNotNull(own.helperShortId)
+    }
 
     // ------------------------------------------------------------------ time
 
@@ -199,6 +217,7 @@ internal class AskerSide(private val s: SosShared) {
     }
 
     private fun ask(own: Incident, now: Long) {
+        own.retryAt.values.removeAll { it <= now }
         own.asked.entries.filter { !it.value.confirmed && now - it.value.sinceMs >= s.plan.askReachMs }.map { it.key }.forEach {
             // It never got there, so this phone has not been asked and its place goes to another.
             own.asked.remove(it)
@@ -210,9 +229,13 @@ internal class AskerSide(private val s: SosShared) {
             sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
                 .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null) }
         val declinedIds = sessions.filter { it.peerSessionKey in own.declined }.map { it.peerShortIdHex }
-        val skip = own.asked.keys + declinedIds + own.retryAt.filterValues { it > now }.keys + listOfNotNull(own.helperShortId)
+        val skip = own.asked.keys + declinedIds + own.retryAt.keys + listOfNotNull(own.helperShortId)
         val normalAsked = own.asked.values.count { it.receiving == SosReceiving.NORMAL }
-        schedule.next(now - own.roundAtMs, candidates, skip, normalAsked).forEach { own.asked[it.key] = Asked(it.receiving, now) }
+        // Phones that are connected already cost nothing. For the others there are only a few places.
+        val linked = sessions.map { it.peerShortIdHex }.toSet()
+        val (here, away) = schedule.next(now - own.roundAtMs, candidates, skip, normalAsked).partition { it.key in linked }
+        val places = (s.plan.askAtOnce - own.asked.count { !it.value.confirmed && it.key !in linked }).coerceAtLeast(0)
+        (here + schedule.mix(away).take(places)).forEach { own.asked[it.key] = Asked(it.receiving, now) }
         own.asked.forEach { (shortId, asked) ->
             if (asked.sessionKey == null) sessions.firstOrNull { it.peerShortIdHex == shortId }?.let { offer(own, asked, it) }
         }
@@ -245,11 +268,11 @@ internal class AskerSide(private val s: SosShared) {
             own.trust = SosTrustState.ENCRYPTED_UNVERIFIED
             own.code = null
             // A new helper gets the conversation from here on, not what was said to someone else.
-            own.chatFrom.getOrPut(key) { own.chatSequence }
+            own.chatFrom[key] = own.chatSequence
             s.events.tryEmit(SosEvent.HelperAccepted(own.hex))
         }
         save(own)
-        confirm(own, handle)
+        confirm(own, handle, newConnection = !again)
     }
 
     /** The same helper on a new connection, after one of the two phones restarted. */
@@ -261,17 +284,18 @@ internal class AskerSide(private val s: SosShared) {
         own.helperKey = key
         own.helperShortId = handle.peerShortIdHex
         own.askedSessions += key
-        own.chatFrom[key] = own.chatFrom[old] ?: 0
-        own.expected[key] = own.expected[old] ?: own.chat.filter { !it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
+        own.receivedSessions += key
+        own.chatFrom[key] = own.chatFrom[old] ?: own.chatSequence
+        own.expected[key] = own.expected[old] ?: 0
         own.promise?.linkBack(s.now)
         s.post(key, SosResumeFrame(own.id, SosResumeFrame.proof(false, own.id, secret, handle.handshakeHash)))
         confirm(own, handle)
     }
 
-    private fun confirm(own: Incident, handle: SessionHandle) {
+    private fun confirm(own: Incident, handle: SessionHandle, newConnection: Boolean = true) {
         s.post(handle.peerSessionKey, SosSimpleFrame(FrameType.SOS_CONFIRM, own.id), SosSyncFrame(own.id, own.expected[handle.peerSessionKey] ?: 0))
         if (own.promise?.stateAt(s.now) == HelperPromise.State.ARRIVED) s.post(handle.peerSessionKey, SosSimpleFrame(FrameType.SOS_ARRIVED, own.id))
-        startCode(own, handle)
+        if (newConnection || own.code == null) startCode(own, handle)
     }
 
     private fun release(own: Incident) {
@@ -289,8 +313,10 @@ internal class AskerSide(private val s: SosShared) {
     }
 
     private fun startCode(own: Incident, handle: SessionHandle) {
-        if (own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED || own.codeRuns >= s.plan.maxCodeRunsPerSos) return
+        val runs = own.codeRunsBy[handle.peerSessionKey] ?: 0
+        if (own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED || own.codeRuns >= s.plan.maxCodeRunsPerSos || runs >= s.plan.maxCodeRunsPerHelper) return
         own.codeRuns++
+        own.codeRunsBy[handle.peerSessionKey] = runs + 1
         val exchange = CodeExchange.forAsker(handle.handshakeHash, own.id)
         own.code = exchange
         s.post(handle.peerSessionKey, SosCodeFrame(own.id, SosCodeFrame.Step.COMMIT, exchange.commit()))
@@ -310,6 +336,7 @@ internal class AskerSide(private val s: SosShared) {
         }
         if (frame is SosResumeFrame) resume(own, handle, frame)
         if (key !in own.askedSessions) return true
+        if (!frames.tryAcquire(key, s.now)) return true
         val fromHelper = own.helperKey == key
         when (frame) {
             is SosAcceptFrame -> {
@@ -317,7 +344,8 @@ internal class AskerSide(private val s: SosShared) {
                 own.declined -= key
                 // The first accept wins. If that helper is out of contact, whoever accepts now takes over.
                 val free = own.helperKey == null || own.promise?.stateAt(s.now) == HelperPromise.State.OUT_OF_CONTACT
-                if (free || fromHelper) take(own, handle, frame.resumeSecret) else s.post(key, SosStateFrame(own.id, help(own)))
+                val aside = !fromHelper && (own.setAside[key] ?: 0) > s.now
+                if ((free && !aside) || fromHelper) take(own, handle, frame.resumeSecret) else s.post(key, SosStateFrame(own.id, help(own)))
                 s.metrics.record("sos_accept_rx", mapOf("taken" to (own.helperKey == key)))
             }
             is SosSimpleFrame -> when (frame.type) {
@@ -332,7 +360,7 @@ internal class AskerSide(private val s: SosShared) {
             }
             is SosSyncFrame -> {
                 confirmReceived(own, key)
-                if (fromHelper) {
+                if (fromHelper && syncs.tryAcquire(key, s.now)) {
                     val from = maxOf(frame.nextSequence, own.chatFrom[key] ?: own.chatSequence)
                     own.chat.filter { it.fromMe && it.sequence >= from }.forEach { s.post(key, chatFrame(own, it)) }
                 }
@@ -342,6 +370,7 @@ internal class AskerSide(private val s: SosShared) {
                 val line = SosChatLine(false, frame.language, frame.text, s.clock.wallMs(), frame.sequence)
                 own.chat += line
                 s.store.addLine(hex, line)
+                save(own)
                 s.events.tryEmit(SosEvent.ChatLine(hex, line))
             }
             is SosCodeFrame -> if (fromHelper && frame.step == SosCodeFrame.Step.NONCE) {
@@ -355,6 +384,7 @@ internal class AskerSide(private val s: SosShared) {
     }
 
     private fun confirmReceived(own: Incident, key: String) {
+        own.receivedSessions += key
         own.asked.values.filter { it.sessionKey == key }.forEach { it.confirmed = true }
     }
 
@@ -365,7 +395,7 @@ internal class AskerSide(private val s: SosShared) {
             own.helperShortId = handle.peerShortIdHex
             own.promise?.linkBack(s.now)
             confirm(own, handle)
-        } else if (key in own.askedSessions) {
+        } else if (key in own.receivedSessions) {
             s.post(key, wordsFrame(own), SosStateFrame(own.id, help(own)))
             // It may now be known by a new short ID. It has still been asked.
             own.asked.getOrPut(handle.peerShortIdHex) { Asked(handle.capabilities.receiving, s.now) }.also { it.sessionKey = key; it.confirmed = true }
@@ -423,6 +453,7 @@ internal class AskerSide(private val s: SosShared) {
             shortAuthString = own.code?.code,
             chat = own.chat.toList(),
             helperRealApp = own.helperKey?.let(s.people::isRealApp) == true,
+            helperSinceMs = own.promise?.acceptedAtMs,
         )
     }
 
@@ -443,6 +474,7 @@ internal class AskerSide(private val s: SosShared) {
             phase = help(own).name, arrived = help(own) == HelpState.HERE,
             verified = own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED,
             resumeSecret = if (endedWallMs == null) own.helperSecret else null, lines = own.chat,
+            chatFrom = own.chatFrom[own.helperKey] ?: own.chatSequence, expected = own.expected[own.helperKey] ?: 0,
         ),
     )
 

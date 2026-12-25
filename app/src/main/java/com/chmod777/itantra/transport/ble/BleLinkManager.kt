@@ -229,7 +229,8 @@ class BleLinkManager(
         val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
         val unlinked = heard.filter { (id, o) -> !isLinkedOrConnecting(id, o.hit.device.address) }
         val waiting = unlinked.any { (id, _) -> now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
-        slots.toDrop(openSlots(now), sosNearby, waiting).forEach { drop(it, "making room") }
+        val sosWaiting = unlinked.any { (id, o) -> o.hit.payload.sosActive && now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
+        slots.toDrop(openSlots(now), sosNearby, waiting, sosWaiting).forEach { drop(it, "making room") }
         val (forSos, forMessages) = unlinked.partition { it.key in wanted }
         forSos.forEach { (id, observation) -> consider(id, observation, now, forSos = true, sosNearby) }
         // Whoever has not been visited for longest comes first.
@@ -252,7 +253,7 @@ class BleLinkManager(
         val link = links[id] ?: return
         metrics.record("link_dropped", mapOf("link" to link.linkId, "why" to why))
         lastVisitMs[id] = clock.elapsedMs()
-        scope.launch { link.close() }
+        scope.launch { link.closeAndTell() }
     }
 
     private fun consider(id: String, observation: Observation, now: Long, forSos: Boolean, sosNearby: Boolean) {

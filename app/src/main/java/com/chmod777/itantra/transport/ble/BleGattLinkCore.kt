@@ -200,6 +200,7 @@ abstract class BleGattLinkCore(
             return
         }
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
+        if (frame.size == 1 && frame[0].toInt() == LinkFrameType.BYE.wire) return onTransportDisconnected("the other phone ended it")
         // Frames arriving just before this side turns READY (the peer finished HELLO first)
         // are queued, not dropped: the next frame is usually Noise message 1.
         metrics.record("frame_rx", mapOf("link" to linkId, "type" to (frame[0].toInt() and 0xFF), "bytes" to frame.size))
@@ -234,6 +235,17 @@ abstract class BleGattLinkCore(
         releaseTransport()
     }
 
+    /**
+     * Ends the connection and tells the other phone. Without that it may not notice: when it still holds
+     * a second GATT client to this phone, Android keeps the Bluetooth connection up.
+     */
+    suspend fun closeAndTell() {
+        if (state == PeerLink.State.READY) {
+            runCatching { withTimeout(BYE_MS) { writeFrameRaw(LinkFrame(LinkFrameType.BYE, ByteArray(0)).encode()) } }
+        }
+        close()
+    }
+
     final override suspend fun close() {
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
         mutableState.value = PeerLink.State.CLOSING
@@ -245,6 +257,7 @@ abstract class BleGattLinkCore(
     companion object {
         /** Largest ATT MTU the BLE spec allows; bounds a peer's HELLO hint. */
         const val MAX_ATT_MTU = 517
+        private const val BYE_MS = 500L
     }
 
     /** Periodic reassembly timeout sweep, driven by the link manager. */

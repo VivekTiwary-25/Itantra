@@ -39,6 +39,16 @@ class LinkSlotsTest {
     }
 
     @Test
+    fun `a full phone lets the next SOS in once it has the ones that are connected`() {
+        val full = List(6) { asked(it, 6_000L + it) }
+        assertEquals(listOf("s5"), slots.toDrop(full, sosNearby = true, othersWaiting = false, sosWaiting = true))
+        assertEquals(emptyList<String>(), slots.toDrop(full, sosNearby = true, othersWaiting = true, sosWaiting = false))
+        assertEquals("there is room", emptyList<String>(), slots.toDrop(full.take(5), sosNearby = true, othersWaiting = false, sosWaiting = true))
+        assertEquals("not before it got there", emptyList<String>(), slots.toDrop(List(6) { asked(it, 2_000) }, sosNearby = true, othersWaiting = false, sosWaiting = true))
+        assertEquals(emptyList<String>(), slots.toDrop(List(6) { accepted(it) }, sosNearby = true, othersWaiting = false, sosWaiting = true))
+    }
+
+    @Test
     fun `a phone that connected by itself gives the free place back after a moment`() {
         assertEquals(emptyList<String>(), slots.toDrop(List(6) { ordinary(it, 1_000) }, sosNearby = false, othersWaiting = false))
         assertEquals(1, slots.toDrop(List(6) { ordinary(it, 12_000) }, sosNearby = false, othersWaiting = false).size)

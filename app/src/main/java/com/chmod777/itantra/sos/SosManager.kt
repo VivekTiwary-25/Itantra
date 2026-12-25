@@ -92,9 +92,7 @@ class SosManager(
         ticker = scope.launch {
             while (isActive) {
                 val go = synchronized(s.lock) {
-                    asker.tick()
-                    helper.tick()
-                    s.radio.setNeeds(asker.wants() + helper.wants(), asker.keeps() + helper.keeps())
+                    step()
                     (asker.isOpen || helper.needsTime).also { if (!it) ticker = null }
                 }
                 if (!go) return@launch
@@ -103,10 +101,20 @@ class SosManager(
         }
     }
 
+    private fun step() {
+        asker.tick()
+        helper.tick()
+        s.radio.setNeeds(asker.wants() + helper.wants(), asker.keeps() + helper.keeps())
+    }
+
     // ---------------------------------------------------------------- the sender
 
     /** Goes out at once. No reason has to be picked. Any earlier SOS of this phone ends first. */
-    fun startSos(category: SosCategory?, language: String) = locked { asker.start(category, language) }
+    fun startSos(category: SosCategory?, language: String) = locked {
+        asker.start(category, language)
+        // At once, or Bluetooth may close a connection that is just needed, to make room for this SOS.
+        step()
+    }
 
     /** Everything the sender has said so far. Whoever was asked sees it straight away. */
     fun say(text: String, language: String, category: SosCategory? = outgoing.value?.words?.category) = locked { asker.say(text, language, category) }
@@ -135,9 +143,9 @@ class SosManager(
         else helper.sendChat(sosIdHex, text, language)
     }
 
-    /** The user compared the 6-digit codes in person and they are the same. */
-    fun markNearbyVerified(sosIdHex: String) = locked {
-        if (asker.openIdHex == sosIdHex) asker.codesMatch() else helper.codesMatch(sosIdHex)
+    /** The user compared [code] in person and it is the same on both phones. */
+    fun markNearbyVerified(sosIdHex: String, code: String) = locked {
+        if (asker.openIdHex == sosIdHex) asker.codesMatch(code) else helper.codesMatch(sosIdHex, code)
     }
 
     // ---------------------------------------------------------------- connections

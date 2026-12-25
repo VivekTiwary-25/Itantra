@@ -8,7 +8,7 @@ import com.chmod777.itantra.rules.PlanConfig
  * The person who needs help decides alone, on their own clock. Whatever the helper's phone
  * claims, a promise that is not renewed runs out.
  */
-class HelperPromise(private val config: PlanConfig, acceptedAtMs: Long) {
+class HelperPromise(private val config: PlanConfig, val acceptedAtMs: Long) {
     enum class State {
         /** Coming, and the promise is still good. */
         COMING,
@@ -42,6 +42,7 @@ class HelperPromise(private val config: PlanConfig, acceptedAtMs: Long) {
         val lost = lostAtMs
         return when {
             arrived -> State.ARRIVED
+            nowMs - acceptedAtMs >= config.helperMaxMs -> State.RELEASED
             lost != null -> if (nowMs - lost >= config.helperOutOfContactAfterMs) State.OUT_OF_CONTACT else State.COMING
             nowMs - renewedAtMs >= config.helperPromptAfterMs + config.helperAnswerWindowMs -> State.RELEASED
             else -> State.COMING

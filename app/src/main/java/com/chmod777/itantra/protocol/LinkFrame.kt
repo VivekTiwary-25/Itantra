@@ -7,13 +7,16 @@ import com.chmod777.itantra.protocol.cbor.MalformedInputException
  *
  * - HELLO (plaintext) carries only data already public in the advertisement, so
  *   links can be de-duplicated after a connection collision.
- * - After HELLO, only Noise handshake/transport frames are accepted, so no
+ * - After HELLO, only Noise handshake/transport frames and an empty BYE are accepted, so no
  *   protocol frame can ever travel in plaintext (spec §9, Phase 3 acceptance).
  */
 enum class LinkFrameType(val wire: Int) {
     HELLO(0x01),
     NOISE_HANDSHAKE(0x02),
-    NOISE_TRANSPORT(0x03);
+    NOISE_TRANSPORT(0x03),
+
+    /** "I am ending this connection." Sent without content, just before it is closed on purpose. */
+    BYE(0x04);
 
     companion object {
         fun fromWire(value: Int): LinkFrameType? = entries.firstOrNull { it.wire == value }

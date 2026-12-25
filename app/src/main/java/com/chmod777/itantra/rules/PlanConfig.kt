@@ -15,6 +15,13 @@ data class PlanConfig(
     /** A lost connection becomes "out of contact" after this long, and asking starts again. */
     val helperOutOfContactAfterMs: Long = 1 * MINUTE,
 
+    /** Nobody who has not arrived by now keeps others away any longer, however often they say "still going". */
+    val helperMaxMs: Long = 20 * MINUTE,
+    /** From here on the person who asked is offered "Ask other people". */
+    val offerOthersMs: Long = 5 * MINUTE,
+    /** After "ask others", the helper who was let go makes room for this long before they may accept again. */
+    val helperSetAsideMs: Long = 2 * MINUTE,
+
     /** An accept that cannot get through is given up after this long, so the helper can choose again. */
     val acceptReachMs: Long = 1 * MINUTE,
 
@@ -39,6 +46,8 @@ data class PlanConfig(
     val askReachMs: Long = 20 * SECOND,
     /** ...and may be tried again after this long. It still has not been asked. */
     val askRetryMs: Long = 1 * MINUTE,
+    /** Phones being reached at the same moment. Anyone can fake a signal, and there are only a few connections. */
+    val askAtOnce: Int = 12,
 
     // --- The order of the incoming list ---
     /** A helper who has not arrived after this long no longer counts as "on the way". */
@@ -87,15 +96,23 @@ data class PlanConfig(
     // --- The incoming list ---
     /** Finished entries are cleared once the list is longer than this. Open ones never are. */
     val sosListKeep: Int = 200,
-    /** Past this many open SOS a new one is not added. An open one is still never dropped. */
+    /** Past this many open SOS, the oldest one that nobody has answered and that has fallen silent is shown as lost. */
     val sosListMaxOpen: Int = 2_000,
     /** An SOS whose phone has not been heard for this long is shown as lost instead of open. */
     val sosUnheardLostMs: Long = 24 * 60 * MINUTE,
+    /** ...or already after this long, when the list is full. */
+    val sosSilentMs: Long = 2 * MINUTE,
+    /** What a Bluetooth signal alone says about a helper may ring again only this often per SOS. Signals can be faked. */
+    val signalRingGapMs: Long = 5 * MINUTE,
     /** A helper who has arrived counts as busy until the other phone has been silent for this long. */
     val helpingSilentMs: Long = 30 * MINUTE,
     /** New SOS taken in per minute, over all phones together. Restarting the sender changes nothing. */
     val sosNewPerMinute: Int = 120,
     val sosChatPerMinute: Int = 60,
+    /** Per connection. More than any real phone sends. */
+    val sosFramesPerMinute: Int = 240,
+    val sosSyncsPerMinute: Int = 12,
+    val sosWordsPerMinute: Int = 30,
 
     // --- Connections and signal in a crowd ---
     val maxLinks: Int = 6,
@@ -149,7 +166,9 @@ data class PlanConfig(
 
     // --- The 6-digit code ---
     /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */
-    val maxCodeRunsPerSos: Int = 10,
+    val maxCodeRunsPerSos: Int = 30,
+    /** ...and per helper, so that nobody uses up the next one's. */
+    val maxCodeRunsPerHelper: Int = 6,
 ) {
     companion object {
         private const val SECOND = 1_000L

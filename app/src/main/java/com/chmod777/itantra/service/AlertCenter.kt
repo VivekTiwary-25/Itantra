@@ -128,7 +128,7 @@ object AlertCenter {
 
     /** One card for everybody who still needs someone, however many they are. */
     private fun showSosCard(all: List<IncomingSos>) {
-        val needing = all.filter { it.phase == IncomingSos.Phase.OFFERED && it.canAccept }
+        val needing = all.filter { it.phase == IncomingSos.Phase.OFFERED && it.needsSomeone }
         if (needing.isEmpty()) {
             desk.onNoSosLeft()
             notifications().cancel(SOS_ID)

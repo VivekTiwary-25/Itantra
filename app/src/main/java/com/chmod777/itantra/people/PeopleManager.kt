@@ -44,6 +44,10 @@ data class AddedPerson(
     val scanned: Boolean,
     /** An older contact this may be, now with another key: the same phone, or only the same name. */
     val older: Older? = null,
+    /** Nobody was added: the user has blocked this person, or this phone. */
+    val blocked: Boolean = false,
+    /** A second phone had read the same code, so it is not certain which of them was meant. */
+    val twoPhones: Boolean = false,
 ) {
     data class Older(val nodeIdHex: String, val name: String, val samePhone: Boolean)
 }
@@ -105,10 +109,14 @@ class PeopleManager(
     private class Shown(val secret: ByteArray, val untilMs: Long) {
         val id = PersonCode.idOf(secret).toHex()
         var usedBy: String? = null
+        /** It is this code that made them "Verified". */
+        var madeVerified = false
     }
 
     private class Scan(val code: PersonCode, val person: IdentityCapsuleV1, val sinceMs: Long) {
         val asked = HashSet<String>()
+        /** The connection over which the person in the code proved to be there. */
+        var shownBy: String? = null
     }
 
     private class Ask(val sinceMs: Long) {
@@ -133,6 +141,8 @@ class PeopleManager(
     /** Tags and identities the user said no to. They are not told and cannot ask again for a while. */
     private val refused = HashMap<String, Long>()
     private val realApps = HashSet<String>()
+    private val passSeen = HashSet<String>()
+    private var undo: (() -> Unit)? = null
     /** By connection: who was just added over it, and may still say how a block would recognise them. */
     private val addedOver = HashMap<String, ByteArray>()
     private val perSession = SlidingWindowLimiter(60_000, plan.personFramesPerMinute)
@@ -227,6 +237,7 @@ class PeopleManager(
     private fun onCodeShown(handle: SessionHandle, frame: PersonCodeFrame) {
         val current = scan?.takeIf { it.code.id.contentEquals(frame.codeId) } ?: return
         if (!Primitives.ed25519Verify(current.person.signingPublicKey, Domains.PERSON_SHOWING, handle.handshakeHash + frame.codeId, frame.proof)) return
+        current.shownBy = handle.peerSessionKey
         val card = identity().signedCapsule().encode()
         send(handle, card(handle, Purpose.SCANNED, frame.codeId, card, codeProof(current.code.secret, FrameType.PERSON_CARD, handle, card), blockTag = null))
     }
@@ -236,10 +247,15 @@ class PeopleManager(
         if (!MessageDigest.isEqual(frame.proof, codeProof(mine.secret, FrameType.PERSON_CARD, handle, frame.capsule))) return
         val node = person.nodeId.toHex()
         // It works once. The same person may ask again, because the answer can get lost.
-        if (clock.elapsedMs() >= mine.untilMs || (mine.usedBy != null && mine.usedBy != node)) return refuse(handle, mine)
+        if (clock.elapsedMs() >= mine.untilMs) return refuse(handle, mine)
+        if (mine.usedBy != null && mine.usedBy != node) {
+            doubt(mine)
+            return refuse(handle, mine)
+        }
         val again = mine.usedBy == node
         mine.usedBy = node
         if (!again) {
+            mine.madeVerified = contacts.byNodeId(person.nodeId)?.trustMethod != TrustMethod.QR_VERIFIED
             add(person, scanned = true, tagHex = null, handle)
             // The next person needs a fresh code.
             if (showing) renewCode()
@@ -247,8 +263,21 @@ class PeopleManager(
         send(handle, PersonCodeFrame(FrameType.PERSON_CODE_DONE, frame.codeId, codeProof(mine.secret, FrameType.PERSON_CODE_DONE, handle)))
     }
 
+    /** Two phones read one code: someone took a picture of it. Which of them the user met, only the user knows. */
+    private fun doubt(mine: Shown) {
+        if (!mine.madeVerified) return
+        mine.madeVerified = false
+        val first = contacts.byNodeId(bytes(mine.usedBy ?: return)) ?: return
+        contacts.upsert(first.with(trustMethod = TrustMethod.NEARBY))
+        undo = { contacts.remove(first.nodeId) }
+        mutableAdded.value = AddedPerson(first.nodeId.toHex(), first.localName, scanned = false, twoPhones = true)
+        metrics.record("person_code_twice", emptyMap())
+    }
+
     private fun onCodeAnswer(handle: SessionHandle, frame: PersonCodeFrame) {
+        // The secret alone proves nothing: whoever made the code knows it. The person in it must have answered here.
         val current = scan?.takeIf { it.code.id.contentEquals(frame.codeId) } ?: return
+        if (frame.type != FrameType.PERSON_CODE_REFUSED && current.shownBy != handle.peerSessionKey) return
         if (!MessageDigest.isEqual(frame.proof, codeProof(current.code.secret, frame.type, handle))) return
         scan = null
         if (frame.type == FrameType.PERSON_CODE_REFUSED) {
@@ -306,6 +335,12 @@ class PeopleManager(
     private fun onBlockTag(handle: SessionHandle, tagHex: String) {
         val contact = contacts.byNodeId(addedOver[handle.peerSessionKey] ?: return) ?: return
         if (contact.blockTagHex != null) return
+        blocks.blocked().firstOrNull { it.tagHex == tagHex }?.let { known ->
+            // The same phone with a new name and key. The block is about the phone.
+            contacts.remove(contact.nodeId)
+            sayBlocked(contact.nodeId.toHex(), known.label)
+            return
+        }
         contacts.upsert(contact.with(blockTagHex = tagHex))
         // The same phone under an older key: they reinstalled, or changed who they say they are.
         val older = contacts.all().firstOrNull { it.blockTagHex == tagHex && it != contact } ?: return
@@ -317,9 +352,9 @@ class PeopleManager(
         val tagHex = frame.blockTag.takeIf { it.isNotEmpty() }?.toHex()
         val node = person.nodeId.toHex()
         val now = clock.elapsedMs()
-        // Nobody is told that they are blocked or were refused.
+        // Nobody is told that they are blocked or were refused. A former contact has always been answered at once, and still is.
+        blockOn(person)?.let { return if (it.wasContact) sayYes(handle) else Unit }
         if (tagHex != null && blocks.isBlocked(tagHex)) return
-        if (blocks.blocked().any { it.contact?.nodeId.contentEquals(person.nodeId) }) return
         if (listOfNotNull(tagHex, node).any { (refused[it] ?: 0) > now }) return
         if (contacts.byNodeId(person.nodeId) != null) return sayYes(handle)
         waiting[node]?.let {
@@ -328,7 +363,10 @@ class PeopleManager(
             return
         }
         if (tagHex != null && waiting.values.any { it.tagHex == tagHex }) return
-        if (waiting.size >= plan.personRequestsMax || !requestsPerPhone.tryAcquire("all", now)) return
+        if (!requestsPerPhone.tryAcquire("all", now)) return
+        // One connection is one phone, and one phone is one person.
+        waiting.values.removeAll { it.sessionKey == handle.peerSessionKey }
+        if (waiting.size >= plan.personRequestsMax) waiting.remove(waiting.entries.firstOrNull { session(it.value.sessionKey) == null }?.key ?: return)
         waiting[node] = Request(handle.peerSessionKey, person, tagHex)
         metrics.record("person_request", emptyMap())
     }
@@ -369,22 +407,36 @@ class PeopleManager(
     private fun contact(person: IdentityCapsuleV1, scanned: Boolean, tagHex: String?, realApp: Boolean): TrustedContact =
         TrustedContact.fromVerifiedCapsule(person, nameOf(person), clock.wallMs(), if (scanned) TrustMethod.QR_VERIFIED else TrustMethod.NEARBY, tagHex, realApp)
 
+    private fun blockOn(person: IdentityCapsuleV1) = blocks.blocked().firstOrNull { it.contact?.nodeId.contentEquals(person.nodeId) }
+
+    private fun sayBlocked(node: String, label: String) {
+        undo = null
+        mutableAdded.value = AddedPerson(node, label, scanned = false, blocked = true)
+    }
+
     private fun add(person: IdentityCapsuleV1, scanned: Boolean, tagHex: String?, handle: SessionHandle?) {
+        blockOn(person)?.let {
+            // A block ends only when the user lifts it. The other phone sees nothing unusual.
+            handle?.let(::askForBlockKey)
+            return sayBlocked(person.nodeId.toHex(), it.label)
+        }
         val known = contacts.byNodeId(person.nodeId)
         val fresh = contact(person, scanned, tagHex, handle != null && handle.peerSessionKey in realApps)
         if (known != null) {
             // A scan upgrades someone who was only tapped. Nothing ever downgrades, and the name stays the user's.
             contacts.upsert(fresh.with(known.localName, if (scanned) TrustMethod.QR_VERIFIED else known.trustMethod, tagHex ?: known.blockTagHex, known.createdAtWallMs))
             exchangeTags(handle, person)
+            undo = { contacts.upsert(known) }
             mutableAdded.value = AddedPerson(known.nodeId.toHex(), known.localName, scanned)
             return
         }
         val older = contacts.all().let { all ->
             all.firstOrNull { tagHex != null && it.blockTagHex == tagHex }?.let { AddedPerson.Older(it.nodeId.toHex(), it.localName, samePhone = true) }
-                ?: all.firstOrNull { it.localName.equals(fresh.localName, ignoreCase = true) }?.let { AddedPerson.Older(it.nodeId.toHex(), it.localName, samePhone = false) }
+                ?: all.firstOrNull { looksLikeSameName(it.localName, fresh.localName) }?.let { AddedPerson.Older(it.nodeId.toHex(), it.localName, samePhone = false) }
         }
         contacts.upsert(fresh)
         exchangeTags(handle, person)
+        undo = { contacts.remove(fresh.nodeId) }
         mutableAdded.value = AddedPerson(fresh.nodeId.toHex(), fresh.localName, scanned, older)
         metrics.record("person_added", mapOf("scanned" to scanned))
     }
@@ -398,11 +450,15 @@ class PeopleManager(
 
     /** Takes back what [added] says. */
     fun undoAdded() = locked {
-        mutableAdded.value?.let { contacts.remove(bytes(it.nodeIdHex)) }
+        undo?.invoke()
+        undo = null
         mutableAdded.value = null
     }
 
-    fun addedSeen() = locked { mutableAdded.value = null }
+    fun addedSeen() = locked {
+        undo = null
+        mutableAdded.value = null
+    }
 
     fun blockContact(nodeIdHex: String) = locked {
         val contact = contacts.byNodeId(bytes(nodeIdHex)) ?: return@locked
@@ -415,6 +471,7 @@ class PeopleManager(
         val contact = contacts.all().firstOrNull { it.blockTagHex == tagHex }
         blocks.block(BlockedPerson(contact?.nodeId?.toHex() ?: tagHex, contact?.localName ?: "Someone who sent an SOS", tagHex, contact, wasContact = contact != null, clock.wallMs()))
         contact?.let { contacts.remove(it.nodeId) }
+        waiting.values.removeAll { it.tagHex == tagHex }
     }
 
     fun unblock(id: String) = locked {
@@ -479,7 +536,9 @@ class PeopleManager(
     }
 
     private fun onPass(handle: SessionHandle, frame: AppPassFrame) {
-        if (!passCheck.isReal(frame.pass, frame.proof, handle.handshakeHash, clock.wallMs(), pass.pass)) {
+        // Checking is slow, and a real app shows its pass once per connection.
+        if (!synchronized(lock) { passSeen.add(handle.peerSessionKey) }) return
+        if (!passCheck.isReal(frame.pass, frame.proof, handle.handshakeHash, !handle.weCalled, clock.wallMs(), pass.pass)) {
             metrics.record("pass_refused", mapOf("link" to handle.linkId))
             return
         }
@@ -495,7 +554,7 @@ class PeopleManager(
         val own = pass.pass ?: return
         scope.launch {
             // Secure hardware can take a good part of a second.
-            pass.sign(PassCheck.proofBytes(handle.handshakeHash))?.let { send(handle, AppPassFrame(own, it)) }
+            pass.sign(PassCheck.proofBytes(handle.handshakeHash, handle.weCalled))?.let { send(handle, AppPassFrame(own, it)) }
         }
     }
 
@@ -503,8 +562,12 @@ class PeopleManager(
         val key = handle.peerSessionKey
         if (session(key).let { it != null && it !== handle }) return@locked
         realApps -= key
+        passSeen -= key
         names -= key
-        scan?.asked?.remove(key)
+        scan?.let {
+            it.asked.remove(key)
+            if (it.shownBy == key) it.shownBy = null
+        }
         addedOver -= key
         asks.values.filter { it.sessionKey == key }.forEach {
             it.sessionKey = null
@@ -592,7 +655,7 @@ class PeopleManager(
 
     private fun request(id: String, r: Request): PersonRequest {
         val name = nameOf(r.person)
-        return PersonRequest(id, name, r.sessionKey in realApps, contacts.all().any { it.localName.equals(name, ignoreCase = true) })
+        return PersonRequest(id, name, r.sessionKey in realApps, contacts.all().any { looksLikeSameName(it.localName, name) })
     }
 
     private fun nameOf(person: IdentityCapsuleV1) = safePersonName(person.displayNameHint).ifEmpty { "Someone" }

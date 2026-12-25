@@ -360,6 +360,23 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `an SOS that was lost with its connection is sent again when they meet again`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper")
+        w.link(asker, helper)
+        asker.losesFrames = true
+        asker.sos.startSos(null, "en")
+        w.run(1)
+        assertTrue("the connection that carries the SOS must not be dropped", helper.shortId in asker.kept)
+        w.unlink(asker, helper)
+        asker.losesFrames = false
+        w.run(3)
+        assertEquals(1, helper.list.size)
+        assertEquals(1, asker.mine!!.askedCount)
+        assertFalse("once it is there, the place is free for others", helper.shortId in asker.kept)
+    }
+
+    @Test
     fun `three normal phones at first, every first responder at once, more as time passes`() = world { w ->
         val asker = w.phone("asker")
         val normal = List(20) { w.phone("n$it", signalDbm = -50 - it) }
@@ -481,7 +498,7 @@ class SosFaultsTest {
         w.run(2)
         w.accept(helper, asker)
         w.run(1)
-        asker.sos.markNearbyVerified(asker.mine!!.sosIdHex)
+        asker.sos.markNearbyVerified(asker.mine!!.sosIdHex, asker.mine!!.shortAuthString!!)
         w.run(1)
         helper.restart()
         w.run(100)
@@ -566,9 +583,9 @@ class SosFaultsTest {
         w.run(1)
         assertNotNull(asker.mine!!.shortAuthString)
         assertEquals(asker.mine!!.shortAuthString, helper.list.single().shortAuthString)
-        helper.sos.markNearbyVerified(asker.mine!!.sosIdHex)
+        helper.sos.markNearbyVerified(asker.mine!!.sosIdHex, asker.mine!!.shortAuthString!!)
         assertNotNull("matching on the helper's phone alone stops nothing", helper.list.single().stillGoingDueAtMs)
-        asker.sos.markNearbyVerified(asker.mine!!.sosIdHex)
+        asker.sos.markNearbyVerified(asker.mine!!.sosIdHex, asker.mine!!.shortAuthString!!)
         w.run(600)
         assertEquals(HelpState.HERE, asker.mine!!.help)
         assertNull(helper.list.single().stillGoingDueAtMs)

@@ -12,6 +12,7 @@ import com.chmod777.itantra.people.PeopleManager
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.SosOfferFrame
+import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.PeerCapabilities
 import com.chmod777.itantra.session.SessionHandle
@@ -31,18 +32,21 @@ import kotlinx.coroutines.test.runCurrent
 class MemorySosStore : SosStore {
     val headers = LinkedHashMap<String, SavedSos>()
     val lines = HashMap<String, MutableList<SosChatLine>>()
+    /** How often something was written to the phone's storage. */
+    var saves = 0
 
     override fun load() = headers.values.map {
         SavedSos(
             it.sosIdHex, it.mine, it.publicKey, it.signingSeed?.copyOf(), it.cancelSignature, it.personKey, it.words, it.startedWallMs,
-            it.endedWallMs, it.phase, it.arrived, it.verified, it.resumeSecret, lines[it.sosIdHex].orEmpty().toList(),
+            it.endedWallMs, it.phase, it.arrived, it.verified, it.resumeSecret, lines[it.sosIdHex].orEmpty().toList(), it.chatFrom, it.expected,
         )
     }
 
     override fun save(sos: SavedSos) {
+        saves++
         headers[sos.sosIdHex] = SavedSos(
             sos.sosIdHex, sos.mine, sos.publicKey, sos.signingSeed?.copyOf(), sos.cancelSignature, sos.personKey, sos.words, sos.startedWallMs,
-            sos.endedWallMs, sos.phase, sos.arrived, sos.verified, sos.resumeSecret, emptyList(),
+            sos.endedWallMs, sos.phase, sos.arrived, sos.verified, sos.resumeSecret, emptyList(), sos.chatFrom, sos.expected,
         )
     }
 
@@ -66,6 +70,8 @@ class SosWorld(
     /** Block tags and passes also for SOS. Without them an SOS is shown at once. */
     private val withPeople: Boolean = false,
     private val passCheck: PassCheck = PassCheck(emptyList()),
+    private val metrics: MetricsSink = MetricsSink.NONE,
+    private val plan: PlanConfig = PlanConfig.DEFAULT,
 ) {
     val clock = FakeClock()
     val phones = mutableListOf<Phone>()
@@ -75,15 +81,17 @@ class SosWorld(
 
     inner class Link(val owner: Phone, val peer: Phone, override val linkId: String, override val handshakeHash: ByteArray) : SessionHandle {
         lateinit var other: Link
+        var first = false
         override val peerSessionKey = peer.sessionKey
         override val transportKind = TransportKind.IN_MEMORY_TEST
         override val peerShortIdHex = peer.shortId
         override val capabilities = PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.flagsFor(peer.receiving))
         override val openedAtNs = 0L
         override val negotiatedMtu: Int? = null
+        override val weCalled get() = first
         override suspend fun close() = unlink(owner, peer)
         override suspend fun sendFrame(frame: ProtocolFrame) {
-            if (this !in owner.live) return
+            if (this !in owner.live || owner.losesFrames) return
             val received = ProtocolFrame.decode(frame.encode(), config)
             owner.sent += peer.name to received
             if (received.type in peer.people.frameTypes) peer.people.onFrame(other, received) else peer.sos.onFrame(other, received)
@@ -105,10 +113,15 @@ class SosWorld(
         val sent = mutableListOf<Pair<String, ProtocolFrame>>()
         val events = mutableListOf<SosEvent>()
         val outOfRange = mutableSetOf<Phone>()
+        /** Signals an attacker sends out. The last signal heard under a short ID is the one that counts. */
+        val fakeSignals = mutableListOf<NearbyPhone>()
         var sessionKey = "key-$name-0"
         var shortId = newShortId(0)
         private var starts = 0
         var wanted = emptySet<String>()
+        var kept = emptySet<String>()
+        /** What this phone sends is lost, as in the last moment of a connection. */
+        var losesFrames = false
         lateinit var scope: CoroutineScope
         lateinit var sos: SosManager
 
@@ -118,7 +131,7 @@ class SosWorld(
             scope = CoroutineScope(test.backgroundScope.coroutineContext + Job(test.backgroundScope.coroutineContext[Job]))
             tags = BlockTags(phoneId, blockSeed)
             people = PeopleManager(
-                scope, clock, MetricsSink.NONE, this, { identity }, { SosShared.bytes(shortId) }, contacts, blocks, tags,
+                scope, clock, metrics, this, { identity }, { SosShared.bytes(shortId) }, contacts, blocks, tags,
                 object : PassHolder {
                     override val pass get() = this@Phone.pass.pass
                     override fun sign(data: ByteArray) = this@Phone.pass.sign(data)
@@ -132,7 +145,7 @@ class SosWorld(
                 override fun isBlocked(tagHex: String) = blocks.isBlocked(tagHex)
                 override fun isRealApp(sessionKey: String) = sessionKey in people.realAppSessions.value
             }
-            sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store, people = forSos).also { it.receiving = receiving }
+            sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store, plan, forSos).also { it.receiving = receiving }
             scope.launch { sos.events.collect { events += it } }
         }
 
@@ -153,10 +166,11 @@ class SosWorld(
         override fun nearby() = phones.filter { hears(it) }.map {
             val signal = it.sos.signal.value
             NearbyPhone(it.shortId, it.signalDbm, it.receiving, signal.open, signal.help)
-        }
+        }.filter { real -> fakeSignals.none { it.shortIdHex == real.shortIdHex } } + fakeSignals
 
         override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
             wanted = connectTo
+            kept = keep
             connect(connectTo)
         }
 
@@ -197,6 +211,7 @@ class SosWorld(
         val hash = Primitives.sha256("link-${links++}".toByteArray())
         val ab = Link(a, b, "l$links", hash)
         val ba = Link(b, a, "l$links", hash)
+        ab.first = true
         ab.other = ba
         ba.other = ab
         a.live += ab
