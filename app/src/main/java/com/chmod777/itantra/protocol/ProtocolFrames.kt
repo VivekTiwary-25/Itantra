@@ -60,8 +60,15 @@ enum class FrameType(val wire: Int, val decoder: (Cbor.Map, ProtocolConfig) -> P
     SOS_END(16, SosSimpleFrame::decode),
     SOS_REQUEST(17, SosRequestFrame::decode),
     SOS_CANCEL(18, SosCancelFrame::decode),
+    /** Helper: "still going". Renews the promise made by accepting. */
+    SOS_GOING(19, SosSimpleFrame::decode),
     PROBE(20, ProbeFrame::decode),
-    PROBE_ECHO(21, ProbeEchoFrame::decode);
+    PROBE_ECHO(21, ProbeEchoFrame::decode),
+    /** Asker: the promise ran out, so this helper is no longer the one who is coming. */
+    SOS_RELEASED(22, SosSimpleFrame::decode),
+    /** Asker: "Helper is here". */
+    SOS_ARRIVED(23, SosSimpleFrame::decode),
+    SOS_CODE(24, SosCodeFrame::decode);
 
     companion object {
         fun fromWire(value: Long): FrameType? = entries.firstOrNull { it.wire.toLong() == value }
@@ -336,7 +343,8 @@ class SosSimpleFrame(override val type: FrameType, val sosId: ByteArray) : Proto
     companion object {
         // Not a stored set: this companion is initialised while FrameType's entries are still being built.
         private fun isSimple(type: FrameType) = when (type) {
-            FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_BUSY, FrameType.SOS_END -> true
+            FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_BUSY, FrameType.SOS_END,
+            FrameType.SOS_GOING, FrameType.SOS_RELEASED, FrameType.SOS_ARRIVED -> true
             else -> false
         }
 
@@ -345,6 +353,30 @@ class SosSimpleFrame(override val type: FrameType, val sosId: ByteArray) : Proto
                 ?: throw MalformedInputException("not a simple SOS frame")
             map.requireOnlyKeys(0, 1)
             return SosSimpleFrame(type, map.bytes(1, ID_BYTES))
+        }
+    }
+}
+
+/** One step of the 6-digit code exchange. See `sos/CodeExchange`. */
+class SosCodeFrame(val sosId: ByteArray, val step: Step, val value: ByteArray) : ProtocolFrame {
+    enum class Step(val wire: Int) { COMMIT(1), NONCE(2), REVEAL(3) }
+
+    override val type = FrameType.SOS_CODE
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, step.wire)
+        put(3, value)
+    }
+
+    companion object {
+        private const val VALUE_BYTES = 32
+
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosCodeFrame {
+            map.expectType(FrameType.SOS_CODE)
+            map.requireOnlyKeys(0, 1, 2, 3)
+            val step = Step.entries.firstOrNull { it.wire.toLong() == map.uint(2) } ?: throw MalformedInputException("bad code step")
+            return SosCodeFrame(map.bytes(1, ID_BYTES), step, map.bytes(3, VALUE_BYTES))
         }
     }
 }

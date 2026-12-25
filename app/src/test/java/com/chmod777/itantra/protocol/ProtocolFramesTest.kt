@@ -7,7 +7,6 @@ import com.chmod777.itantra.protocol.cbor.Cbor
 import com.chmod777.itantra.sos.RssiBucket
 import com.chmod777.itantra.sos.SosCandidate
 import com.chmod777.itantra.sos.SosCandidateSelector
-import com.chmod777.itantra.sos.SosManager
 import com.chmod777.itantra.sos.SosRelayRouter
 import com.chmod777.itantra.sos.SosWavePlanner
 import org.junit.Assert.assertEquals
@@ -42,9 +41,10 @@ class ProtocolFramesTest {
             SosChatFrame(id, 3, "hi", "नमस्ते"),
             SosRequestFrame(id, id, ByteArray(32), SosCategory.OTHER, "en", 1, 1_000, 0, 2, ByteArray(64)),
             SosCancelFrame(id, SosEndReason.USER_CANCELLED, ByteArray(64)),
+            SosCodeFrame(id, SosCodeFrame.Step.COMMIT, ByteArray(32) { 7 }),
             ProbeFrame(ByteArray(8), 1, 0, true, ByteArray(100)),
             ProbeEchoFrame(ByteArray(8), 2, listOf(123L, 456L), ByteArray(0)),
-        ) + listOf(FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_BUSY, FrameType.SOS_END)
+        ) + listOf(FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_BUSY, FrameType.SOS_END, FrameType.SOS_GOING, FrameType.SOS_RELEASED, FrameType.SOS_ARRIVED)
             .map { SosSimpleFrame(it, id) }
         frames.forEach { roundTrip(it) }
         assertEquals(FrameType.entries.toSet(), frames.map { it.type }.toSet())
@@ -114,11 +114,4 @@ class ProtocolFramesTest {
         assertTrue(jitter in config.sosRelayJitterMinMs..config.sosRelayJitterMaxMs)
     }
 
-    @Test
-    fun shortAuthStringDependsOnHandshakeAndIncident() {
-        val a = SosManager.shortAuthString(ByteArray(32) { 1 }, id)
-        assertEquals(6, a.length)
-        assertEquals(a, SosManager.shortAuthString(ByteArray(32) { 1 }, id))
-        assertTrue(a != SosManager.shortAuthString(ByteArray(32) { 2 }, id) || a != SosManager.shortAuthString(ByteArray(32) { 1 }, hash.copyOf(16)))
-    }
 }

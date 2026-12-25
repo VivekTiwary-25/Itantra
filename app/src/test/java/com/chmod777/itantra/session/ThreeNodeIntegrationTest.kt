@@ -146,6 +146,10 @@ class ThreeNodeIntegrationTest {
         responder.sos.accept(offer.sosIdHex)
         waitFor("requester connected") { requester.sos.outgoing.value?.phase == OutgoingSosState.Phase.CONNECTED }
         waitFor("responder active") { responder.sos.incomingOffers.value.single().phase == IncomingSos.Phase.ACTIVE }
+        // The code takes a short exchange of its own after connecting.
+        waitFor("codes on both phones") {
+            requester.sos.outgoing.value?.shortAuthString != null && responder.sos.incomingOffers.value.single().shortAuthString != null
+        }
         val out = requester.sos.outgoing.value!!
         assertEquals(SosTrustState.ENCRYPTED_UNVERIFIED, out.trust)
         assertEquals(out.shortAuthString, responder.sos.incomingOffers.value.single().shortAuthString)

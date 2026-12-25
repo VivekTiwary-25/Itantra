@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.chmod777.itantra.MainScreen
 import com.chmod777.itantra.service.EmergencyState
+import com.chmod777.itantra.sos.HelperPromise
 import com.chmod777.itantra.sos.IncomingSos.Phase as IncomingSosPhase
 import com.chmod777.itantra.sos.OutgoingSosState.Phase as OutgoingSosPhase
 import com.chmod777.itantra.ui.lab.NetworkLabActivity
@@ -423,7 +424,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                     )
                 } else {
                     SosChatScreen(
-                        title = "Help is here",
+                        title = if (sos.helper == HelperPromise.State.ARRIVED) "Help is here" else "Help is coming",
                         trust = sos.trust,
                         shortAuthString = sos.shortAuthString,
                         lines = sos.chat,
@@ -432,6 +433,16 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                         onSend = { state.sendSosChat(sos.sosIdHex) },
                         onMarkVerified = { state.markSosVerified(sos.sosIdHex) },
                         onBack = ::pop,
+                        actions = {
+                            AskerActions(
+                                helperHere = sos.helper == HelperPromise.State.ARRIVED,
+                                onHelperHere = state::markHelperHere,
+                                onEnd = {
+                                    state.cancelSos()
+                                    resetToMain()
+                                }
+                            )
+                        },
                         modifier = modifier
                     )
                 }
@@ -461,6 +472,16 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                         onSend = { state.sendSosChat(offer.sosIdHex) },
                         onMarkVerified = { state.markSosVerified(offer.sosIdHex) },
                         onBack = ::pop,
+                        actions = {
+                            HelperActions(
+                                offer = offer,
+                                onStillGoing = { state.stillGoing(offer.sosIdHex) },
+                                onCannotGo = {
+                                    state.cannotGo(offer.sosIdHex)
+                                    pop()
+                                }
+                            )
+                        },
                         modifier = modifier
                     )
                 }

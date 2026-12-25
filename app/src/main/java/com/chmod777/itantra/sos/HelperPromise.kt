@@ -1,0 +1,50 @@
+package com.chmod777.itantra.sos
+
+import com.chmod777.itantra.rules.PlanConfig
+
+/**
+ * The time limit on one helper's accept, as kept by the phone that asked for help.
+ *
+ * The person who needs help decides alone, on their own clock. Whatever the helper's phone
+ * claims, a promise that is not renewed runs out.
+ */
+class HelperPromise(private val config: PlanConfig, acceptedAtMs: Long) {
+    enum class State {
+        /** Coming, and the promise is still good. */
+        COMING,
+
+        /** The link has been down too long. Others are asked, but this helper may carry on. */
+        OUT_OF_CONTACT,
+
+        /** With the person. The timer no longer runs. */
+        ARRIVED,
+
+        /** Did not answer in time. The helper is let go and asking starts again. */
+        RELEASED,
+    }
+
+    private var renewedAtMs = acceptedAtMs
+    private var lostAtMs: Long? = null
+    private var arrived = false
+
+    fun renewed(nowMs: Long) { renewedAtMs = nowMs }
+    fun arrived() { arrived = true }
+    fun linkLost(nowMs: Long) { if (lostAtMs == null) lostAtMs = nowMs }
+
+    /** Coming back is itself an answer: the promise starts afresh. */
+    fun linkBack(nowMs: Long) {
+        if (lostAtMs == null) return
+        lostAtMs = null
+        renewedAtMs = nowMs
+    }
+
+    fun stateAt(nowMs: Long): State {
+        val lost = lostAtMs
+        return when {
+            arrived -> State.ARRIVED
+            lost != null -> if (nowMs - lost >= config.helperOutOfContactAfterMs) State.OUT_OF_CONTACT else State.COMING
+            nowMs - renewedAtMs >= config.helperPromptAfterMs + config.helperAnswerWindowMs -> State.RELEASED
+            else -> State.COMING
+        }
+    }
+}

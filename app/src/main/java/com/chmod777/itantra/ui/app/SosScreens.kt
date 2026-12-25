@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.app
 
+import android.os.SystemClock
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,10 +56,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.sos.HelperPromise
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosChatLine
 import com.chmod777.itantra.sos.SosTrustState
+import kotlinx.coroutines.delay
 
 /**
  * Category first, the way the engine models it: [SosCategory] is on the wire, so the picker is
@@ -199,7 +204,11 @@ internal fun SosSearchScreen(
                 fontSize = 15.sp
             )
             Spacer(Modifier.height(4.dp))
-            Text("Wave ${state.wave}", color = Ink.quiet, fontSize = 14.sp)
+            if (state.helper == HelperPromise.State.OUT_OF_CONTACT) {
+                Text("Your helper is out of contact. Asking others too.", color = Ink.body, fontSize = 15.sp)
+            } else {
+                Text("Wave ${state.wave}", color = Ink.quiet, fontSize = 14.sp)
+            }
         }
         val shown = state?.category ?: category
         if (shown != null) {
@@ -271,6 +280,7 @@ internal fun SosChatScreen(
     onMarkVerified: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit = {},
 ) {
     val verified = trust == SosTrustState.NEARBY_DEVICE_VERIFIED
     Column(
@@ -288,6 +298,7 @@ internal fun SosChatScreen(
             fontSize = 14.sp,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
         )
+        actions()
 
         if (!verified && shortAuthString != null) {
             SasBlock(code = shortAuthString, onMarkVerified = onMarkVerified)
@@ -341,6 +352,73 @@ internal fun SosChatScreen(
                 )
             }
         }
+    }
+}
+
+/** For the person who asked. Only they can say that help arrived, and only they can end the SOS. */
+@Composable
+internal fun AskerActions(helperHere: Boolean, onHelperHere: () -> Unit, onEnd: () -> Unit) {
+    ActionRow {
+        if (!helperHere) SmallPill("Helper is here", Ink.gold, Ink.onGold, onHelperHere, Modifier.weight(1f))
+        SmallPill("End SOS", Ink.surfaceRaised, Ink.text, onEnd, Modifier.weight(1f))
+    }
+}
+
+/** For the helper. The question appears when their time is up, and one tap answers it. */
+@Composable
+internal fun HelperActions(offer: IncomingSos, onStillGoing: () -> Unit, onCannotGo: () -> Unit) {
+    val due = offer.stillGoingDueAtMs
+    val now by produceState(SystemClock.elapsedRealtime(), due) {
+        while (due != null) {
+            value = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+    }
+    when (offer.phase) {
+        IncomingSos.Phase.ACTIVE -> {
+            val ask = due != null && now >= due
+            if (ask) {
+                Text(
+                    "Still going? Without an answer, someone else will be asked.",
+                    color = Ink.text,
+                    fontSize = 16.sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                )
+            }
+            ActionRow {
+                if (ask) SmallPill("Still going", Ink.gold, Ink.onGold, onStillGoing, Modifier.weight(1f))
+                SmallPill(if (due == null) "I'm leaving" else "I can't go", Ink.surfaceRaised, Ink.text, onCannotGo, Modifier.weight(1f))
+            }
+        }
+        IncomingSos.Phase.ENDED -> Notice("They ended this SOS.")
+        IncomingSos.Phase.OFFERED -> Notice("No answer came in time, so others are being asked. You can accept again from the list.")
+        IncomingSos.Phase.TAKEN_BY_OTHER -> Notice("Someone else is helping now.")
+        else -> Unit
+    }
+}
+
+@Composable
+private fun Notice(text: String) =
+    Text(text, color = Ink.body, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+
+@Composable
+private fun ActionRow(content: @Composable RowScope.() -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    content = content
+)
+
+@Composable
+private fun SmallPill(label: String, color: Color, contentColor: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(50))
+            .background(color)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = contentColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

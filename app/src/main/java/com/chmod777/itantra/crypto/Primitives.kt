@@ -33,7 +33,8 @@ object Domains {
     val SOS_REQUEST = ascii("itantra-v1/sos-request")
     val SOS_OFFER = ascii("itantra-v1/sos-offer")
     val SOS_CANCEL = ascii("itantra-v1/sos-cancel")
-    val SOS_SAS = ascii("itantra-v1/sos-sas")
+    val SOS_SAS = ascii("itantra-v1/sos-sas-2")
+    val SOS_SAS_COMMIT = ascii("itantra-v1/sos-sas-commit")
 
     private fun ascii(value: String) = value.toByteArray(Charsets.US_ASCII)
 }

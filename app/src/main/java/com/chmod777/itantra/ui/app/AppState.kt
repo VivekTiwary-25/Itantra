@@ -45,6 +45,7 @@ import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.network.RecipientOption
 import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.rules.TextLanguage
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosManager
@@ -256,7 +257,7 @@ internal class AppState(
     /** Opens an empty draft; refreshes the trusted contacts the picker offers. */
     fun beginTypedMessage() {
         draft = ""
-        draftLanguageCode = "en"
+        draftLanguageCode = selectedLanguageCode
         composerMode = MessageMode.NORMAL
         sendError = null
         recipients = ItantraNetwork.recipients()
@@ -276,6 +277,7 @@ internal class AppState(
 
     /** [onSent] runs only when the message actually left; a failure sets [sendError] instead. */
     fun sendMessage(text: String, urgent: Boolean = false, onSent: () -> Unit) {
+        draftLanguageCode = TextLanguage.of(text, draftLanguageCode)
         if (!useLegacyTransport) {
             val recipient = recipients.firstOrNull { it.nodeIdHex == selectedRecipientHex }
             if (recipient == null) {
@@ -409,7 +411,23 @@ internal class AppState(
         if (text.isEmpty()) return
         val manager = sos ?: return
         sosDraft = ""
-        scope.launch { runCatching { manager.sendChat(sosIdHex, text, selectedLanguageCode) } }
+        scope.launch { runCatching { manager.sendChat(sosIdHex, text, TextLanguage.of(text, selectedLanguageCode)) } }
+    }
+
+    fun markHelperHere() {
+        val manager = sos ?: return
+        scope.launch { runCatching { manager.markHelperHere() } }
+    }
+
+    fun stillGoing(sosIdHex: String) {
+        val manager = sos ?: return
+        scope.launch { runCatching { manager.stillGoing(sosIdHex) } }
+    }
+
+    /** The helper steps back. The SOS itself goes on and others are asked. */
+    fun cannotGo(sosIdHex: String) {
+        val manager = sos ?: return
+        scope.launch { runCatching { manager.endSession(sosIdHex) } }
     }
 
     fun acceptSos(sosIdHex: String) {
