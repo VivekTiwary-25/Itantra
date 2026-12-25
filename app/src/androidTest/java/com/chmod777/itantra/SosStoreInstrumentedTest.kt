@@ -1,0 +1,83 @@
+package com.chmod777.itantra
+
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.chmod777.itantra.dtn.sqlite.NetDatabase
+import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.sos.SavedSos
+import com.chmod777.itantra.sos.SosChatLine
+import com.chmod777.itantra.sos.SosWords
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The real SQLite. Uses a database of its own and never touches the app's. */
+@RunWith(AndroidJUnit4::class)
+class SosStoreInstrumentedTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val name = "sos_store_test.db"
+
+    @Before @After fun clean() { context.deleteDatabase(name) }
+
+    private fun open() = NetDatabase(context, ProtocolConfig.DEFAULT, name)
+    private fun sos(id: String, ended: Long? = null, seed: ByteArray? = ByteArray(32) { 7 }) = SavedSos(
+        id, true, ByteArray(32) { 1 }, seed, null, "person", SosWords(3, "hi", SosCategory.TRAPPED, "मदद"), 1_000, ended, "ACTIVE", true, true, ByteArray(32) { 2 }, emptyList(),
+    )
+
+    @Test
+    fun everythingSurvivesClosingTheDatabase() {
+        open().use { db ->
+            db.save(sos("a"))
+            db.addLine("a", SosChatLine(true, "hi", "एक", 10, 0))
+            db.addLine("a", SosChatLine(false, "en", "two", 11, 0))
+            db.save(sos("a", ended = 99, seed = null))
+        }
+        open().use { db ->
+            val back = db.load().single()
+            assertEquals(listOf("एक", "two"), back.lines.map { it.text })
+            assertEquals(listOf(true, false), back.lines.map { it.fromMe })
+            assertEquals(99L, back.endedWallMs)
+            assertNull(back.signingSeed)
+            assertEquals("मदद", back.words.text)
+            assertEquals(SosCategory.TRAPPED, back.words.category)
+            assertArrayEquals(ByteArray(32) { 2 }, back.resumeSecret)
+        }
+    }
+
+    @Test
+    fun aChatCannotBeRemovedButAnEmptySosCan() {
+        open().use { db ->
+            db.save(sos("chat"))
+            db.addLine("chat", SosChatLine(true, "en", "hello", 10, 0))
+            db.save(sos("empty"))
+            db.forgetWithoutChat("chat")
+            db.forgetWithoutChat("empty")
+            assertEquals(listOf("chat"), db.load().map { it.sosIdHex })
+            assertThrows(SQLiteException::class.java) { db.writableDatabase.delete("sos", "sos_id=?", arrayOf("chat")) }
+            assertEquals(1, db.load().single().lines.size)
+        }
+    }
+
+    @Test
+    fun anOlderDatabaseKeepsItsContentsAndGetsTheNewTables() {
+        val file = context.getDatabasePath(name).also { it.parentFile!!.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
+            old.execSQL("CREATE TABLE receipts (ack_of_bundle_id TEXT PRIMARY KEY, recipient_node_id BLOB NOT NULL, receipt_hint INTEGER NOT NULL, verified_wall INTEGER NOT NULL)")
+            old.execSQL("INSERT INTO receipts VALUES ('0a', x'01', 5, 6)")
+            old.version = 1
+        }
+        open().use { db ->
+            db.save(sos("a"))
+            assertEquals(1, db.load().size)
+            assertEquals(5L, db.receipt(byteArrayOf(10))!!.receiptTimeHintMs)
+        }
+    }
+}

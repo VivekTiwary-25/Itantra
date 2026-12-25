@@ -22,6 +22,11 @@ import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.identity.TrustedContactStore
 import com.chmod777.itantra.protocol.PrivateBundleV1
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.sos.SavedSos
+import com.chmod777.itantra.sos.SosChatLine
+import com.chmod777.itantra.sos.SosStore
+import com.chmod777.itantra.sos.SosWords
 
 /**
  * Durable networking database (spec §20, §46; IMPLEMENTATION_NOTES §3.1: framework
@@ -33,10 +38,11 @@ import com.chmod777.itantra.protocol.ProtocolConfig
  * user's own inbox).
  */
 class NetDatabase(context: Context, private val config: ProtocolConfig, name: String = NAME) :
-    SQLiteOpenHelper(context, name, null, VERSION), DtnStore, TrustedContactStore {
+    SQLiteOpenHelper(context, name, null, VERSION), DtnStore, TrustedContactStore, SosStore {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
+        db.setForeignKeyConstraintsEnabled(true)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -76,9 +82,27 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             """CREATE TABLE receipts (ack_of_bundle_id TEXT PRIMARY KEY, recipient_node_id BLOB NOT NULL, receipt_hint INTEGER NOT NULL,
                verified_wall INTEGER NOT NULL)""",
         )
+        createSosTables(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createSosTables(db)
+    }
+
+    private fun createSosTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE sos (sos_id TEXT PRIMARY KEY, mine INTEGER NOT NULL, public_key BLOB NOT NULL, signing_seed BLOB,
+               cancel_signature BLOB, person_key TEXT, words_sequence INTEGER NOT NULL, words_language TEXT NOT NULL,
+               words_category TEXT, words_text TEXT NOT NULL, started_wall INTEGER NOT NULL, ended_wall INTEGER,
+               phase TEXT NOT NULL, arrived INTEGER NOT NULL, verified INTEGER NOT NULL, resume_secret BLOB)""",
+        )
+        // Lines are only ever added. RESTRICT: an SOS that has a chat cannot be removed at all.
+        db.execSQL(
+            """CREATE TABLE sos_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, sos_id TEXT NOT NULL REFERENCES sos(sos_id) ON DELETE RESTRICT,
+               from_me INTEGER NOT NULL, sequence INTEGER NOT NULL, language TEXT NOT NULL, text TEXT NOT NULL, wall INTEGER NOT NULL)""",
+        )
+        db.execSQL("CREATE INDEX sos_lines_by_sos ON sos_lines(sos_id)")
+    }
 
     private val db: SQLiteDatabase get() = writableDatabase
 
@@ -338,6 +362,81 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             if (it.moveToFirst()) ReceiptRecord(ackOfBundleId, it.blob("recipient_node_id"), it.long("receipt_hint"), it.long("verified_wall")) else null
         }
 
+    // ------------------------------------------------------------ SOS
+
+    override fun load(): List<SavedSos> {
+        val lines = db.query("sos_lines", null, null, null, null, null, "id").use { c ->
+            generateSequence { if (c.moveToNext()) c.str("sos_id") to sosLine(c) else null }.toList()
+        }.groupBy({ it.first }, { it.second })
+        return db.query("sos", null, null, null, null, null, "started_wall").use { c ->
+            generateSequence { if (c.moveToNext()) savedSos(c, lines) else null }.toList()
+        }
+    }
+
+    override fun save(sos: SavedSos) {
+        val values = ContentValues().apply {
+            put("sos_id", sos.sosIdHex)
+            put("mine", sos.mine)
+            put("public_key", sos.publicKey)
+            put("signing_seed", sos.signingSeed)
+            put("cancel_signature", sos.cancelSignature)
+            put("person_key", sos.personKey)
+            put("words_sequence", sos.words.sequence)
+            put("words_language", sos.words.language)
+            put("words_category", sos.words.category?.name)
+            put("words_text", sos.words.text)
+            put("started_wall", sos.startedWallMs)
+            put("ended_wall", sos.endedWallMs)
+            put("phase", sos.phase)
+            put("arrived", sos.arrived)
+            put("verified", sos.verified)
+            put("resume_secret", sos.resumeSecret)
+        }
+        // Never REPLACE: that would delete the row first, and its chat holds on to it.
+        if (db.update("sos", values, "sos_id=?", arrayOf(sos.sosIdHex)) == 0) db.insertOrThrow("sos", null, values)
+    }
+
+    override fun addLine(sosIdHex: String, line: SosChatLine) {
+        db.insertOrThrow(
+            "sos_lines", null,
+            ContentValues().apply {
+                put("sos_id", sosIdHex)
+                put("from_me", line.fromMe)
+                put("sequence", line.sequence)
+                put("language", line.language)
+                put("text", line.text)
+                put("wall", line.wallMs)
+            },
+        )
+    }
+
+    override fun forgetWithoutChat(sosIdHex: String) {
+        db.delete("sos", "sos_id=? AND NOT EXISTS (SELECT 1 FROM sos_lines WHERE sos_lines.sos_id=sos.sos_id)", arrayOf(sosIdHex))
+    }
+
+    private fun sosLine(c: Cursor) =
+        SosChatLine(c.int("from_me") != 0, c.str("language"), c.str("text"), c.long("wall"), c.long("sequence"))
+
+    private fun savedSos(c: Cursor, lines: Map<String, List<SosChatLine>>) = SavedSos(
+        sosIdHex = c.str("sos_id"),
+        mine = c.int("mine") != 0,
+        publicKey = c.blob("public_key"),
+        signingSeed = c.blobOrNull("signing_seed"),
+        cancelSignature = c.blobOrNull("cancel_signature"),
+        personKey = c.strOrNull("person_key"),
+        words = SosWords(
+            c.long("words_sequence"), c.str("words_language"),
+            SosCategory.entries.firstOrNull { it.name == c.strOrNull("words_category") }, c.str("words_text"),
+        ),
+        startedWallMs = c.long("started_wall"),
+        endedWallMs = if (c.isNull(c.getColumnIndexOrThrow("ended_wall"))) null else c.long("ended_wall"),
+        phase = c.str("phase"),
+        arrived = c.int("arrived") != 0,
+        verified = c.int("verified") != 0,
+        resumeSecret = c.blobOrNull("resume_secret"),
+        lines = lines[c.str("sos_id")].orEmpty(),
+    )
+
     override fun <T> transaction(block: () -> T): T {
         val database = db
         database.beginTransaction()
@@ -352,12 +451,13 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
 
     companion object {
         const val NAME = "itantra_net.db"
-        const val VERSION = 1
+        const val VERSION = 2
 
         private fun hexBytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         private fun Cursor.str(column: String): String = getString(getColumnIndexOrThrow(column))
         private fun Cursor.strOrNull(column: String): String? = getColumnIndexOrThrow(column).let { if (isNull(it)) null else getString(it) }
         private fun Cursor.blob(column: String): ByteArray = getBlob(getColumnIndexOrThrow(column))
+        private fun Cursor.blobOrNull(column: String): ByteArray? = getColumnIndexOrThrow(column).let { if (isNull(it)) null else getBlob(it) }
         private fun Cursor.long(column: String): Long = getLong(getColumnIndexOrThrow(column))
         private fun Cursor.int(column: String): Int = getInt(getColumnIndexOrThrow(column))
     }

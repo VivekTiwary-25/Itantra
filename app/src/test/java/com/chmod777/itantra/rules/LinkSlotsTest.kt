@@ -1,0 +1,65 @@
+package com.chmod777.itantra.rules
+
+import com.chmod777.itantra.rules.LinkSlots.Decision
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LinkSlotsTest {
+    private val config = PlanConfig.DEFAULT
+    private val slots = LinkSlots(config)
+    private fun ordinary(i: Int, openMs: Long = 100_000) = LinkSlot("m$i", sos = false, keep = false, openForMs = openMs)
+    private fun asked(i: Int, openMs: Long = 100_000) = LinkSlot("s$i", sos = true, keep = false, openForMs = openMs)
+    private fun accepted(i: Int) = LinkSlot("k$i", sos = true, keep = true, openForMs = 900_000)
+
+    @Test
+    fun `messages use five places and leave the sixth free`() {
+        assertEquals(Decision.Open, slots.forMessages(List(4) { ordinary(it) }, sosNearby = false))
+        assertEquals(Decision.Wait, slots.forMessages(List(5) { ordinary(it) }, sosNearby = false))
+        assertEquals(Decision.Open, slots.forSos(List(5) { ordinary(it) }))
+    }
+
+    @Test
+    fun `with an SOS nearby messages get two places`() {
+        assertEquals(Decision.Open, slots.forMessages(List(1) { ordinary(it) }, sosNearby = true))
+        assertEquals(Decision.Wait, slots.forMessages(List(2) { ordinary(it) }, sosNearby = true))
+        assertEquals(listOf("m4", "m3", "m2"), slots.toDrop(List(5) { ordinary(it, 60_000L + it) }, sosNearby = true, othersWaiting = false))
+    }
+
+    @Test
+    fun `an SOS takes the place of a message first, then of a phone that was already asked`() {
+        assertEquals(Decision.OpenAfterDropping("m1"), slots.forSos(List(5) { asked(it) } + ordinary(1)))
+        assertEquals(Decision.OpenAfterDropping("s5"), slots.forSos(List(6) { asked(it, 50_000L + it) }))
+        assertEquals("nobody is cut off before the SOS got there", Decision.Wait, slots.forSos(List(6) { asked(it, 500) }))
+    }
+
+    @Test
+    fun `an accepted SOS is never dropped`() {
+        assertEquals(Decision.Wait, slots.forSos(List(6) { accepted(it) }))
+        assertEquals(emptyList<String>(), slots.toDrop(List(6) { accepted(it) }, sosNearby = true, othersWaiting = true))
+    }
+
+    @Test
+    fun `a phone that connected by itself gives the free place back after a moment`() {
+        assertEquals(emptyList<String>(), slots.toDrop(List(6) { ordinary(it, 1_000) }, sosNearby = false, othersWaiting = false))
+        assertEquals(1, slots.toDrop(List(6) { ordinary(it, 12_000) }, sosNearby = false, othersWaiting = false).size)
+    }
+
+    @Test
+    fun `in a crowd the longest visit makes way, without a crowd nobody is disturbed`() {
+        val full = List(5) { ordinary(it, 61_000L + it) }
+        assertEquals(listOf("m4"), slots.toDrop(full, sosNearby = false, othersWaiting = true))
+        assertEquals(emptyList<String>(), slots.toDrop(full, sosNearby = false, othersWaiting = false))
+        assertEquals(emptyList<String>(), slots.toDrop(full.take(3), sosNearby = false, othersWaiting = true))
+    }
+
+    @Test
+    fun `in a crowd SOS phones and first responders signal four times as often as the rest`() {
+        fun signal(sos: Boolean, responder: Boolean, heard: Int) = RadioPace.of(sos, false, responder, heard, false, config).signal
+        assertEquals(Pace.SLOW, signal(sos = false, responder = false, heard = 51))
+        assertEquals(Pace.MEDIUM, signal(sos = true, responder = false, heard = 51))
+        assertEquals(Pace.MEDIUM, signal(sos = false, responder = true, heard = 51))
+        assertEquals(Pace.FAST, signal(sos = true, responder = false, heard = 50))
+        assertEquals(Pace.MEDIUM, signal(sos = false, responder = false, heard = 50))
+        assertEquals(Pace.SLOW, RadioPace.of(false, false, false, 3, false, config).listen)
+    }
+}

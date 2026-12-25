@@ -1,5 +1,16 @@
 package com.chmod777.itantra.ui.app
 
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.text.style.TextOverflow
+import com.chmod777.itantra.rules.HelpState
+import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SignalBand
+import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.sos.SavedSos
 import android.os.SystemClock
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -64,178 +75,178 @@ import com.chmod777.itantra.sos.SosTrustState
 import kotlinx.coroutines.delay
 
 /**
- * Category first, the way the engine models it: [SosCategory] is on the wire, so the picker is
- * not decoration — it is the one field a responder sees before deciding to come.
- *
- * I NEED HELP stays disabled until a category is chosen. A panic tap cannot send a blank call.
+ * While nobody is coming. The SOS is already out when this opens, so everything here is optional:
+ * a person who cannot use the screen is being helped all the same. It never promises help, it only
+ * says how many phones were really asked.
  */
 @Composable
-internal fun SosCategoryScreen(
-    emergencyOn: Boolean,
-    starting: Boolean,
-    onSend: (SosCategory) -> Unit,
-    onBack: () -> Unit,
+internal fun SosAskingScreen(
+    state: OutgoingSosState,
+    radio: RadioStatus,
+    onFixRadio: () -> Unit,
+    words: String,
+    onWordsChange: (String) -> Unit,
+    /** The words so far, after a short pause. */
+    onSay: (String, SosCategory?) -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldEnd: (Long) -> Unit,
+    listening: Boolean,
+    onAskLoudly: () -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var chosen by rememberSaveable { mutableStateOf<SosCategory?>(null) }
+    val said by rememberUpdatedState(onSay)
+    LaunchedEffect(words) {
+        delay(PAUSE_MS)
+        if (words.trim() != state.words.text) said(words.trim(), state.words.category)
+    }
+    var ending by remember { mutableStateOf(false) }
     Column(
         modifier
             .fillMaxSize()
             .background(Ink.night)
             .statusBarsPadding()
             .navigationBarsPadding()
-    ) {
-        TopBar(title = "SOS", onBack = onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Text(
-                "Who needs help, and what kind?",
-                color = Ink.body,
-                fontSize = 17.sp,
-                modifier = Modifier.padding(bottom = 16.dp)
-            )
-            val rows = SosCategory.entries.chunked(2)
-            rows.forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { category ->
-                        CategoryTile(
-                            category = category,
-                            selected = chosen == category,
-                            onClick = { chosen = category },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-            if (!emergencyOn) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Emergency mode is off. Sending this will switch it on, so nearby phones can " +
-                        "hear you.",
-                    color = Ink.muted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp
-                )
-            }
-        }
-        PrimaryPill(
-            label = if (starting) "Starting…" else "I need help",
-            color = Ink.sos,
-            contentColor = Color.White,
-            enabled = chosen != null && !starting,
-            onClick = { chosen?.let(onSend) },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
-        )
-    }
-}
-
-@Composable
-private fun CategoryTile(
-    category: SosCategory,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier
-            .height(96.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Ink.sosSurface else Ink.surface)
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Column {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (selected) Ink.sos else Ink.line)
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                category.label,
-                color = if (selected) Ink.text else Ink.body,
-                fontSize = if (category.label.length > 10) 15.sp else 17.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-            )
-        }
-    }
-}
-
-/**
- * What [OutgoingSosState] already reports, shown as it is: how many phones were asked, how many
- * said no, and which wave the search is on. No invented progress bar.
- */
-@Composable
-internal fun SosSearchScreen(
-    /** Null in the seconds between asking for help and the radio having an incident to report. */
-    state: OutgoingSosState?,
-    category: SosCategory?,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(Ink.night)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.weight(1f))
-        SosPulse()
-        Spacer(Modifier.height(36.dp))
-        Text(
-            state?.phase?.label ?: "Switching the radio on…",
-            color = Ink.sosLight,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Medium
-        )
-        if (state != null) {
-            Spacer(Modifier.height(10.dp))
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            SosPulse(moving = !state.quiet, modifier = Modifier.padding(top = 12.dp))
             Text(
-                buildString {
-                    append("asked ").append(state.offeredCount)
-                    if (state.declinedCount > 0) append(" · ").append(state.declinedCount).append(" said no")
+                when {
+                    radio != RadioStatus.ON -> "Your SOS cannot go out yet"
+                    state.quiet -> "Still asking quietly"
+                    state.askedCount == 0 -> "Looking for phones nearby"
+                    state.askedCount == 1 -> "1 phone nearby was asked"
+                    else -> "${state.askedCount} phones nearby were asked"
                 },
-                color = Ink.muted,
-                fontSize = 15.sp
+                color = Ink.sosLight,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(4.dp))
-            if (state.helper == HelperPromise.State.OUT_OF_CONTACT) {
-                Text("Your helper is out of contact. Asking others too.", color = Ink.body, fontSize = 15.sp)
-            } else {
-                Text("Wave ${state.wave}", color = Ink.quiet, fontSize = 14.sp)
-            }
-        }
-        val shown = state?.category ?: category
-        if (shown != null) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                askedFor(shown),
+                when {
+                    radio == RadioStatus.WAITING_FOR_BLUETOOTH -> "Bluetooth is off. Switch it on and your SOS goes out by itself."
+                    radio != RadioStatus.ON -> "iTantra may not use Bluetooth yet."
+                    state.help == HelpState.OUT_OF_CONTACT -> "Your helper is out of contact. Asking others too."
+                    state.quiet -> "Phones that come near can still see it."
+                    else -> "Nobody has answered yet. It keeps asking."
+                },
                 color = Ink.body,
                 fontSize = 15.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp)
+                lineHeight = 21.sp,
+                textAlign = TextAlign.Center
             )
+            if (radio != RadioStatus.ON) {
+                Spacer(Modifier.height(14.dp))
+                PrimaryPill(if (radio == RadioStatus.WAITING_FOR_BLUETOOTH) "Switch Bluetooth on" else "Allow", onClick = onFixRadio)
+            } else if (state.quiet) {
+                Spacer(Modifier.height(14.dp))
+                PrimaryPill("Try again loudly", onClick = onAskLoudly)
+            }
+
+            Spacer(Modifier.height(26.dp))
+            Text("If you can, say what happened", color = Ink.text, fontSize = 17.sp, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            SosCategory.entries.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { category ->
+                        val chosen = state.words.category == category
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (chosen) Ink.sos else Ink.surface)
+                                .clickable { onSay(words.trim(), if (chosen) null else category) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(category.label, color = if (chosen) Color.White else Ink.body, fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = 2)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            WordsRow(words, onWordsChange, "Type, or hold the microphone", onHoldStart, onHoldEnd, listening)
+            Spacer(Modifier.height(12.dp))
         }
-        Spacer(Modifier.weight(1f))
         PrimaryPill(
             label = "Cancel SOS",
             color = Ink.surfaceRaised,
             contentColor = Ink.text,
-            onClick = onCancel,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
+            onClick = { ending = true },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
         )
     }
+    if (ending) EndSosDialog(onEnd = onCancel, onKeep = { ending = false })
 }
 
-private fun askedFor(category: SosCategory) = "You asked for help with: ${category.label}"
+private const val PAUSE_MS = 1_200L
 
 @Composable
-private fun SosPulse() {
+private fun EndSosDialog(onEnd: () -> Unit, onKeep: () -> Unit) = AlertDialog(
+    onDismissRequest = onKeep,
+    containerColor = Ink.surfaceRaised,
+    title = { Text("End your SOS?", color = Ink.text) },
+    text = { Text("Everyone who was asked is told that you no longer need help.", color = Ink.body, fontSize = 15.sp) },
+    confirmButton = { TextButton(onClick = onEnd) { Text("End it", color = Ink.sosLight) } },
+    dismissButton = { TextButton(onClick = onKeep) { Text("Keep asking", color = Ink.text) } }
+)
+
+/** Text, with a microphone to hold beside it. What was heard is added to the text. */
+@Composable
+private fun WordsRow(
+    text: String,
+    onChange: (String) -> Unit,
+    hint: String,
+    onHoldStart: () -> Unit,
+    onHoldEnd: (Long) -> Unit,
+    listening: Boolean,
+    modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {},
+) = Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Box(
+        Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Ink.surface)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        BasicTextField(
+            value = text,
+            onValueChange = onChange,
+            textStyle = TextStyle(color = Ink.text, fontSize = 17.sp),
+            cursorBrush = SolidColor(Ink.sosLight),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { inner ->
+                if (text.isEmpty()) Text(if (listening) "Listening…" else hint, color = Ink.quiet, fontSize = 17.sp)
+                inner()
+            }
+        )
+    }
+    Spacer(Modifier.width(10.dp))
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (listening) Ink.gold else Ink.surfaceRaised)
+            .holdToTalk(enabled = true, onHoldStart = onHoldStart, onHoldEnd = onHoldEnd),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Rounded.Mic, contentDescription = "Hold to speak", tint = if (listening) Ink.onGold else Ink.text, modifier = Modifier.size(22.dp))
+    }
+    trailing()
+}
+
+@Composable
+private fun SosPulse(moving: Boolean, modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "sos pulse")
     val progress by transition.animateFloat(
         initialValue = 0f,
@@ -243,10 +254,10 @@ private fun SosPulse() {
         animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
         label = "sos pulse progress"
     )
-    Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.size(170.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val maxRadius = size.minDimension / 2
-            listOf(progress, (progress + 0.5f) % 1f).forEach { p ->
+            if (moving) listOf(progress, (progress + 0.5f) % 1f).forEach { p ->
                 drawCircle(
                     color = Ink.sos.copy(alpha = (1f - p) * 0.5f),
                     radius = maxRadius * (0.35f + p * 0.65f)
@@ -279,7 +290,12 @@ internal fun SosChatScreen(
     onSend: () -> Unit,
     onMarkVerified: () -> Unit,
     onBack: () -> Unit,
+    onHoldStart: () -> Unit,
+    onHoldEnd: (Long) -> Unit,
+    listening: Boolean,
     modifier: Modifier = Modifier,
+    /** False once it is over. The chat stays readable for ever. */
+    canWrite: Boolean = true,
     actions: @Composable () -> Unit = {},
 ) {
     val verified = trust == SosTrustState.NEARBY_DEVICE_VERIFIED
@@ -292,7 +308,7 @@ internal fun SosChatScreen(
             .imePadding()
     ) {
         TopBar(title = title, onBack = onBack)
-        Text(
+        if (canWrite) Text(
             if (verified) "Checked in person" else trust?.label ?: "Connected · not yet checked",
             color = if (verified) Ink.gold else Ink.muted,
             fontSize = 14.sp,
@@ -300,42 +316,25 @@ internal fun SosChatScreen(
         )
         actions()
 
-        if (!verified && shortAuthString != null) {
+        if (canWrite && !verified && shortAuthString != null) {
             SasBlock(code = shortAuthString, onMarkVerified = onMarkVerified)
         }
 
+        val listState = rememberLazyListState()
+        LaunchedEffect(lines.size) { if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex) }
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(lines) { line -> ChatBubble(line) }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        if (canWrite) WordsRow(
+            draft, onDraftChange, "Write to them", onHoldStart, onHoldEnd, listening,
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Ink.surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                BasicTextField(
-                    value = draft,
-                    onValueChange = onDraftChange,
-                    textStyle = TextStyle(color = Ink.text, fontSize = 17.sp),
-                    cursorBrush = SolidColor(Ink.sosLight),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (draft.isEmpty()) Text("Say what you need", color = Ink.quiet, fontSize = 17.sp)
-                        inner()
-                    }
-                )
-            }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
                     .size(48.dp)
@@ -358,10 +357,12 @@ internal fun SosChatScreen(
 /** For the person who asked. Only they can say that help arrived, and only they can end the SOS. */
 @Composable
 internal fun AskerActions(helperHere: Boolean, onHelperHere: () -> Unit, onEnd: () -> Unit) {
+    var ending by remember { mutableStateOf(false) }
     ActionRow {
         if (!helperHere) SmallPill("Helper is here", Ink.gold, Ink.onGold, onHelperHere, Modifier.weight(1f))
-        SmallPill("End SOS", Ink.surfaceRaised, Ink.text, onEnd, Modifier.weight(1f))
+        SmallPill("End SOS", Ink.surfaceRaised, Ink.text, { ending = true }, Modifier.weight(1f))
     }
+    if (ending) EndSosDialog(onEnd = onEnd, onKeep = { ending = false })
 }
 
 /** For the helper. The question appears when their time is up, and one tap answers it. */
@@ -391,8 +392,12 @@ internal fun HelperActions(offer: IncomingSos, onStillGoing: () -> Unit, onCanno
             }
         }
         IncomingSos.Phase.ENDED -> Notice("They ended this SOS.")
-        IncomingSos.Phase.OFFERED -> Notice("No answer came in time, so others are being asked. You can accept again from the list.")
-        IncomingSos.Phase.TAKEN_BY_OTHER -> Notice("Someone else is helping now.")
+        IncomingSos.Phase.OFFERED -> Notice(
+            if (offer.canAccept) "No answer came in time, so others are being asked. You can accept again from the list."
+            else "Someone else is helping now."
+        )
+        IncomingSos.Phase.ACCEPTED_WAITING -> Notice("Reaching their phone…")
+        IncomingSos.Phase.LOST -> Notice("Their phone has not been heard for a long time.")
         else -> Unit
     }
 }
@@ -478,19 +483,26 @@ private fun ChatBubble(line: SosChatLine) {
 }
 
 /**
- * Someone nearby is asking for help. One card per offer, each carrying its own id — Accept and
- * Decline are bound to the offer they are drawn from, so two calls arriving together cannot
- * answer each other's.
+ * Everyone nearby who asked for help, in the order the engine puts them: whoever has nobody comes
+ * first. Their words are shown as they are and change nothing about the order.
  */
 @Composable
 internal fun IncomingSosScreen(
     offers: List<IncomingSos>,
-    onAccept: (IncomingSos) -> Unit,
+    muted: Boolean,
+    onMute: () -> Unit,
+    onUnmute: () -> Unit,
+    /** Returns why it was not possible, or null. */
+    onAccept: (IncomingSos) -> String?,
     onDecline: (IncomingSos) -> Unit,
     onOpen: (IncomingSos) -> Unit,
+    onHistory: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val open = offers.filter { it.isOpen }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var isMuted by remember(muted) { mutableStateOf(muted) }
     Column(
         modifier
             .fillMaxSize()
@@ -499,31 +511,42 @@ internal fun IncomingSosScreen(
             .navigationBarsPadding()
     ) {
         TopBar(title = "Help needed nearby", onBack = onBack)
-        if (offers.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No one nearby is asking for help.", color = Ink.quiet, fontSize = 16.sp)
+        problem?.let { WarningStrip(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (open.isEmpty()) item {
+                Text(
+                    "No one nearby is asking for help.",
+                    color = Ink.quiet, fontSize = 16.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 60.dp)
+                )
             }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(offers, key = { it.sosIdHex }) { offer ->
-                    OfferCard(offer, onAccept = { onAccept(offer) }, onDecline = { onDecline(offer) }, onOpen = { onOpen(offer) })
-                }
+            items(open, key = { it.sosIdHex }) { offer ->
+                OfferCard(offer, onAccept = { problem = onAccept(offer) }, onDecline = { onDecline(offer) }, onOpen = { onOpen(offer) })
             }
+        }
+        ActionRow {
+            SmallPill(
+                if (isMuted) "Sound on again" else "Mute all SOS for 1 hour", Ink.surfaceRaised, Ink.text,
+                { if (isMuted) onUnmute() else onMute(); isMuted = !isMuted }, Modifier.weight(1.4f)
+            )
+            SmallPill("Past chats", Ink.surfaceRaised, Ink.text, onHistory, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun OfferCard(
-    offer: IncomingSos,
-    onAccept: () -> Unit,
-    onDecline: () -> Unit,
-    onOpen: () -> Unit,
-) {
+private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () -> Unit, onOpen: () -> Unit) {
     val active = offer.phase == IncomingSos.Phase.ACTIVE
+    val now by produceState(SystemClock.elapsedRealtime()) {
+        while (true) {
+            delay(10_000)
+            value = SystemClock.elapsedRealtime()
+        }
+    }
+    val minutes = (now - offer.startedAtMs).coerceAtLeast(0) / 60_000
     Column(
         Modifier
             .fillMaxWidth()
@@ -533,60 +556,70 @@ private fun OfferCard(
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background(Ink.sos))
+            Box(Modifier.size(10.dp).clip(RoundedCornerShape(50)).background(if (offer.canAccept) Ink.sos else Ink.quiet))
             Spacer(Modifier.width(10.dp))
-            Text(offer.category.label, color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(offer.words.category?.label ?: "Someone needs help", color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Text("${offer.ageMs / 1000}s ago", color = Ink.quiet, fontSize = 13.sp)
+            Text(if (minutes == 0L) "Just now" else "$minutes min", color = Ink.quiet, fontSize = 13.sp)
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
+        val silent = offer.words.text.isBlank()
         Text(
-            listOfNotNull(offer.connection.label, offer.proximity?.name?.lowercase()?.replaceFirstChar { it.uppercase() })
-                .joinToString(" · "),
+            if (silent) AlertCenter.NOT_SPOKEN else offer.words.text,
+            color = if (silent) Ink.muted else Ink.body, fontSize = 16.sp, lineHeight = 22.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when (offer.signal) {
+                SignalBand.STRONG -> "Strong signal"
+                SignalBand.MEDIUM -> "Medium signal"
+                SignalBand.WEAK -> "Weak signal"
+                null -> "Out of range now"
+            } + " · " + when (offer.help) {
+                HelpState.NOBODY -> "nobody is coming yet"
+                HelpState.OUT_OF_CONTACT -> "their helper is out of contact"
+                HelpState.COMING -> if (active) "you are on the way" else "someone is coming"
+                HelpState.HERE -> if (active) "you are there" else "someone is there"
+            },
             color = Ink.muted,
             fontSize = 13.sp
         )
-        Spacer(Modifier.height(4.dp))
-        Text(offer.trust.label, color = Ink.quiet, fontSize = 13.sp)
-
+        if (offer.couldNotReach) Meta("Your answer did not reach their phone. You can try again.", Ink.sosLight)
         when (offer.phase) {
-            IncomingSos.Phase.OFFERED -> {
+            IncomingSos.Phase.OFFERED, IncomingSos.Phase.DECLINED -> if (offer.canAccept) {
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryPill(
-                        label = "Accept",
-                        color = Ink.sos,
-                        contentColor = Color.White,
-                        onClick = onAccept,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PrimaryPill(
-                        label = "Decline",
-                        color = Ink.surfaceRaised,
-                        contentColor = Ink.body,
-                        onClick = onDecline,
-                        modifier = Modifier.weight(1f)
-                    )
+                    SmallPill("I can help", Ink.sos, Color.White, onAccept, Modifier.weight(1f))
+                    if (offer.phase == IncomingSos.Phase.OFFERED) SmallPill("I can't", Ink.surfaceRaised, Ink.body, onDecline, Modifier.weight(1f))
                 }
             }
+            IncomingSos.Phase.ACCEPTED_WAITING -> Meta("Reaching their phone…", Ink.muted)
+            IncomingSos.Phase.ACTIVE -> Meta("Open the conversation", Ink.gold)
+            IncomingSos.Phase.ENDED, IncomingSos.Phase.LOST -> Unit
+        }
+    }
+}
 
-            IncomingSos.Phase.ACCEPTED_WAITING ->
-                Meta("Waiting for them to connect…", Ink.muted)
-
-            IncomingSos.Phase.ACTIVE ->
-                Meta("Open the conversation", Ink.gold)
-
-            IncomingSos.Phase.DECLINED ->
-                Meta("You declined", Ink.quiet)
-
-            IncomingSos.Phase.TAKEN_BY_OTHER ->
-                Meta("Someone else is helping", Ink.quiet)
-
-            IncomingSos.Phase.RELAYED_NOTICE ->
-                Meta("Relayed from further away — you cannot answer this one directly", Ink.quiet)
-
-            IncomingSos.Phase.ENDED ->
-                Meta("Ended", Ink.quiet)
+/** Every SOS conversation this phone has had, on either side. There is nothing here to delete. */
+@Composable
+internal fun SosHistoryScreen(past: List<SavedSos>, onOpen: (SavedSos) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxSize().background(Ink.night).statusBarsPadding().navigationBarsPadding()) {
+        TopBar(title = "Past SOS chats", onBack = onBack)
+        if (past.isEmpty()) {
+            Text("There are none yet.", color = Ink.quiet, fontSize = 16.sp, modifier = Modifier.padding(20.dp))
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(past, key = { it.sosIdHex }) { sos ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Ink.surface).clickable { onOpen(sos) }.padding(16.dp)
+                ) {
+                    Text(if (sos.mine) "Your SOS" else "You helped someone", color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text(sos.lines.last().text, color = Ink.body, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
+                    Text(detailTime(sos.startedWallMs, System.currentTimeMillis()), color = Ink.quiet, fontSize = 13.sp)
+                }
+            }
         }
     }
 }

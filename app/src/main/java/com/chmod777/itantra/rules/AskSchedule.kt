@@ -22,10 +22,11 @@ class AskSchedule(private val config: PlanConfig) {
 
     /**
      * The phones to ask now. [normalAsked] counts normal phones already asked for this SOS and
-     * [alreadyAsked] holds every phone asked, of either kind.
+     * [alreadyAsked] holds every phone asked, of either kind. When to stop asking is the caller's
+     * decision, because a helper dropping out starts that time again but not the count.
      */
     fun next(askingForMs: Long, inRange: List<AskCandidate>, alreadyAsked: Set<String>, normalAsked: Int): List<AskCandidate> {
-        if (askingForMs < 0 || askingForMs >= config.sosAskingMs) return emptyList()
+        if (askingForMs < 0) return emptyList()
         val free = inRange.filter { it.receiving != SosReceiving.OFF && !it.hasOwnSos && it.key !in alreadyAsked }.distinctBy { it.key }
         val responders = free.filter { it.receiving == SosReceiving.FIRST_RESPONDER }
         val nearest = free.filter { it.receiving == SosReceiving.NORMAL }.sortedByDescending { it.signalDbm ?: Int.MIN_VALUE }

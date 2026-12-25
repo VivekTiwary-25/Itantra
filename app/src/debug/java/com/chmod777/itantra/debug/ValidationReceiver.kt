@@ -12,7 +12,7 @@ import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.metrics.BenchmarkParams
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.protocol.SosCategory
-import com.chmod777.itantra.service.EmergencyModeService
+import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.session.SessionFaultInjection
 import kotlinx.coroutines.delay
@@ -32,7 +32,7 @@ class ValidationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         ItantraNetwork.init(context)
         val cmd = intent.getStringExtra("cmd") ?: "state"
-        // Work continues on the process scope (kept alive by the Emergency mode service),
+        // Work continues on the process scope (kept alive by the background service),
         // so long benchmarks never hold the broadcast past its deadline.
         NetworkingRuntime.scope.launch {
             try {
@@ -62,8 +62,12 @@ class ValidationReceiver : BroadcastReceiver() {
             "state" -> state(context)
             "sweep" -> write(context, "sweep", mapOf("removed" to NetworkingRuntime.dtn.sweep()))
             "stop" -> {
-                EmergencyModeService.stop(context)
+                ItantraNetwork.setOn(false)
                 write(context, "stop_requested", emptyMap())
+            }
+            "start" -> {
+                ItantraNetwork.setOn(true)
+                write(context, "start_requested", emptyMap())
             }
             "drop_links" -> {
                 val handles = NetworkingRuntime.session.value?.core?.sessionHandles().orEmpty()
@@ -79,28 +83,39 @@ class ValidationReceiver : BroadcastReceiver() {
                 write(context, "fault_armed", mapOf("kind" to "replay"))
             }
             "sos_available" -> {
-                NetworkingRuntime.setAvailableToHelp(intent.getBooleanExtra("on", true))
-                write(context, "sos_available", mapOf("on" to NetworkingRuntime.availableToHelp.value))
+                val choice = intent.getStringExtra("as")?.let { SosReceiving.valueOf(it) }
+                    ?: if (intent.getBooleanExtra("on", true)) SosReceiving.NORMAL else SosReceiving.OFF
+                NetworkingRuntime.setReceiving(choice)
+                write(context, "sos_available", mapOf("on" to (choice != SosReceiving.OFF), "as" to choice))
             }
             "sos_start" -> {
-                val sos = NetworkingRuntime.session.value!!.sos
-                sos.startSos(SosCategory.valueOf(intent.getStringExtra("category") ?: "MEDICAL"), intent.getStringExtra("lang") ?: "en")
+                val sos = NetworkingRuntime.sos
+                sos.startSos(intent.getStringExtra("category")?.let { SosCategory.valueOf(it) }, intent.getStringExtra("lang") ?: "en")
                 write(context, "sos_started", mapOf("t_ns" to SystemClock.elapsedRealtimeNanos()))
             }
             "sos_accept" -> {
-                val sos = NetworkingRuntime.session.value!!.sos
-                val offer = sos.incomingOffers.value.lastOrNull() ?: error("no SOS offer")
-                if (intent.getBooleanExtra("decline", false)) sos.decline(offer.sosIdHex) else sos.accept(offer.sosIdHex)
-                write(context, "sos_answered", mapOf("decline" to intent.getBooleanExtra("decline", false)))
+                val sos = NetworkingRuntime.sos
+                val offer = sos.incomingOffers.value.firstOrNull { it.isOpen } ?: error("no SOS offer")
+                val decline = intent.getBooleanExtra("decline", false)
+                val result = if (decline) sos.decline(offer.sosIdHex) else sos.accept(offer.sosIdHex)
+                write(context, "sos_answered", mapOf("decline" to decline, "result" to result))
             }
             "sos_chat" -> {
-                val sos = NetworkingRuntime.session.value!!.sos
-                val id = sos.outgoing.value?.sosIdHex ?: sos.incomingOffers.value.lastOrNull()?.sosIdHex ?: error("no SOS")
+                val sos = NetworkingRuntime.sos
+                val id = sos.outgoing.value?.sosIdHex ?: sos.incomingOffers.value.firstOrNull { it.isOpen }?.sosIdHex ?: error("no SOS")
                 sos.sendChat(id, intent.getStringExtra("text") ?: "ping", "en")
                 write(context, "sos_chat_sent", emptyMap())
             }
+            "sos_say" -> {
+                NetworkingRuntime.sos.say(intent.getStringExtra("text") ?: "", intent.getStringExtra("lang") ?: "en", null)
+                write(context, "sos_said", emptyMap())
+            }
+            "sos_here" -> {
+                NetworkingRuntime.sos.markHelperHere()
+                write(context, "sos_here", emptyMap())
+            }
             "sos_cancel" -> {
-                NetworkingRuntime.session.value?.sos?.cancelSos()
+                NetworkingRuntime.sos.cancelSos()
                 write(context, "sos_cancelled", emptyMap())
             }
             else -> write(context, "unknown_cmd", mapOf("cmd" to cmd))
@@ -165,7 +180,7 @@ class ValidationReceiver : BroadcastReceiver() {
     }
 
     private suspend fun bench(context: Context, intent: Intent) {
-        val session = NetworkingRuntime.session.value ?: error("Emergency mode is off")
+        val session = NetworkingRuntime.session.value ?: error("the radio is off")
         val handle = session.core.sessionHandles().firstOrNull() ?: error("no secure session")
         val params = BenchmarkParams(
             trials = intent.getIntExtra("trials", 20),
@@ -192,7 +207,8 @@ class ValidationReceiver : BroadcastReceiver() {
         write(
             context, "state",
             mapOf(
-                "emergency" to NetworkingRuntime.emergencyState.value.toString(),
+                "radio" to NetworkingRuntime.radioStatus.value,
+                "receiving" to NetworkingRuntime.receiving.value,
                 "status" to session?.ble?.status?.value?.toString(),
                 "peers" to session?.ble?.peers?.value?.joinToString(";") { "${it.shortIdHex.take(8)}:${it.rssi}:linked=${it.linked}" },
                 "sessions" to session?.core?.sessions?.value?.joinToString(";") { "${it.linkId}:${it.transportKind.label}:mtu=${it.negotiatedMtu}:hs=${"%.1f".format(it.handshakeMs)}" },
@@ -200,8 +216,8 @@ class ValidationReceiver : BroadcastReceiver() {
                 "delivered" to NetworkingRuntime.dtn.deliveredMessages().size,
                 "bundles" to NetworkingRuntime.dtn.storedBundles().joinToString(";") { "${it.storageKey.take(8)}:${it.origin}:t=${it.copyTokens}" },
                 "contacts" to NetworkingRuntime.database.all().joinToString(";") { it.localName },
-                "sos_out" to session?.sos?.outgoing?.value?.let { "${it.phase}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}:declined=${it.declinedCount}" },
-                "sos_in" to session?.sos?.incomingOffers?.value?.joinToString(";") { "${it.phase}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}" },
+                "sos_out" to NetworkingRuntime.sos.outgoing.value?.let { "${it.help}:asked=${it.askedCount}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}:declined=${it.declinedCount}" },
+                "sos_in" to NetworkingRuntime.sos.incomingOffers.value.joinToString(";") { "${it.phase}:${it.help}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}" },
             ),
         )
     }

@@ -15,7 +15,16 @@ data class PlanConfig(
     /** A lost connection becomes "out of contact" after this long, and asking starts again. */
     val helperOutOfContactAfterMs: Long = 1 * MINUTE,
 
+    /** An accept that cannot get through is given up after this long, so the helper can choose again. */
+    val acceptReachMs: Long = 1 * MINUTE,
+
+    // --- Signal, shown only as strong, medium or weak ---
+    val signalStrongDbm: Int = -65,
+    val signalMediumDbm: Int = -80,
+
     // --- Asking ---
+    /** How long the SOS button must be held. */
+    val sosHoldMs: Long = 5 * SECOND,
     /** How long an SOS actively asks people before it only signals quietly. */
     val sosAskingMs: Long = 15 * MINUTE,
 
@@ -26,6 +35,10 @@ data class PlanConfig(
     val askMoreAtMs: Long = 40 * SECOND,
     val askMoreEveryMs: Long = 30 * SECOND,
     val askMoreNormal: Int = 5,
+    /** A phone that has not confirmed receiving the SOS by now makes way for another one. */
+    val askReachMs: Long = 20 * SECOND,
+    /** ...and may be tried again after this long. It still has not been asked. */
+    val askRetryMs: Long = 1 * MINUTE,
 
     // --- The order of the incoming list ---
     /** A helper who has not arrived after this long no longer counts as "on the way". */
@@ -47,6 +60,8 @@ data class PlanConfig(
     val alarmForMs: Long = 15 * MINUTE,
     val alarmNewPeopleGapMs: Long = 1 * MINUTE,
     val helpingToneMs: Long = 2 * SECOND,
+    /** How long one ring of the alarm lasts. */
+    val alarmRingMs: Long = 30 * SECOND,
 
     // --- Message sounds ---
     val personQuietMs: Long = 60 * SECOND,
@@ -62,6 +77,9 @@ data class PlanConfig(
     val ringPauseMs: Long = 2 * MINUTE,
     val ringTimes: Int = 5,
 
+    /** "Ring loudly" for an ordinary contact: one ring, no repeats. */
+    val contactRingMs: Long = 8 * SECOND,
+
     // --- Clashes ---
     /** While the user dictates, only a first responder alarm may break in, and only after this. */
     val dictationHoldMs: Long = 20 * SECOND,
@@ -71,6 +89,25 @@ data class PlanConfig(
     val sosListKeep: Int = 200,
     /** Past this many open SOS a new one is not added. An open one is still never dropped. */
     val sosListMaxOpen: Int = 2_000,
+    /** An SOS whose phone has not been heard for this long is shown as lost instead of open. */
+    val sosUnheardLostMs: Long = 24 * 60 * MINUTE,
+    /** A helper who has arrived counts as busy until the other phone has been silent for this long. */
+    val helpingSilentMs: Long = 30 * MINUTE,
+    /** New SOS taken in per minute, over all phones together. Restarting the sender changes nothing. */
+    val sosNewPerMinute: Int = 120,
+    val sosChatPerMinute: Int = 60,
+
+    // --- Connections and signal in a crowd ---
+    val maxLinks: Int = 6,
+    /** Places never used for messages, so an SOS always gets through. */
+    val linksKeptFree: Int = 1,
+    val linksForSosNearby: Int = 4,
+    /** Long enough to hand over an SOS. After this the place may go to the next phone. */
+    val sosVisitMs: Long = 5 * SECOND,
+    val shortVisitMs: Long = 10 * SECOND,
+    val longVisitMs: Long = 60 * SECOND,
+    /** With more phones than this heard in half a minute, ordinary phones signal less often. */
+    val crowdAbove: Int = 50,
 
     // --- The 6-digit code ---
     /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */

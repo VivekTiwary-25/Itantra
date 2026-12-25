@@ -9,7 +9,7 @@ import com.chmod777.itantra.MessageDeliveryState
  * carries a delivery state instead, because that is what the engine actually knows.
  */
 enum class MessageMode {
-    NORMAL, URGENT, SOS, SOS_REPLY;
+    NORMAL, SOS, SOS_REPLY;
 
     val isSos: Boolean get() = this == SOS || this == SOS_REPLY
 }

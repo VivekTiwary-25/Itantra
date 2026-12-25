@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.app
 
+import com.chmod777.itantra.rules.RadioStatus
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -81,7 +82,7 @@ import kotlinx.coroutines.launch
 /**
  * The demo's composer, on the real engine.
  *
- * It holds no message state of its own. The draft, the mode, the chosen contact and the sending
+ * It holds no message state of its own. The draft, the chosen contact and the sending
  * flags belong to AppState, so a transcription arriving from Home, a rotation, or a detour to add
  * a contact all leave the message where it was. What is local here is only what nobody else
  * needs: the discard dialog, the contact sheet and the send overlay.
@@ -94,13 +95,11 @@ import kotlinx.coroutines.launch
 internal fun ComposerScreen(
     draft: String,
     onDraftChange: (String) -> Unit,
-    mode: MessageMode,
-    onModeChange: (MessageMode) -> Unit,
     recipients: List<RecipientOption>,
     selectedRecipientHex: String?,
     onSelectRecipient: (String) -> Unit,
-    emergencyOn: Boolean,
-    onStartEmergency: () -> Unit,
+    radio: RadioStatus,
+    onFixRadio: () -> Unit,
     isSending: Boolean,
     sendError: String?,
     onDismissError: () -> Unit,
@@ -119,7 +118,7 @@ internal fun ComposerScreen(
 
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val accent = mode.accent()
+    val accent = Ink.gold
     // A contact removed since it was chosen should read as "none chosen", not as a stale name.
     val recipient = recipients.firstOrNull { it.nodeIdHex == selectedRecipientHex }
     val canSend = draft.isNotBlank() && !isSending && !playing
@@ -170,20 +169,18 @@ internal fun ComposerScreen(
 
             Column(Modifier.padding(horizontal = 20.dp)) {
                 AnimatedVisibility(
-                    visible = !emergencyOn,
+                    visible = radio != RadioStatus.ON,
                     enter = fadeIn(tween(160)) + expandVertically(tween(220)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(220))
                 ) {
                     NoticeStrip(
-                        text = "Emergency mode is off. This will wait in the queue until you start it.",
-                        action = "START EMERGENCY MODE",
-                        onAction = onStartEmergency,
+                        text = "${radio.problem.orEmpty()} Your message waits and goes out by itself afterwards.",
+                        action = radio.remedy.orEmpty(),
+                        onAction = onFixRadio,
                         modifier = Modifier.padding(bottom = 14.dp)
                     )
                 }
-                ModeSelector(selected = mode, onSelect = onModeChange)
-                Spacer(Modifier.height(10.dp))
-                Text(modeCaption(mode), color = Ink.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
+                Text("Private · only the person you choose can read it", color = Ink.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
                 RecipientLine(
                     name = recipient?.name,
                     onClick = { keyboard?.hide(); pickerOpen = true }
@@ -252,7 +249,7 @@ internal fun ComposerScreen(
         }
 
         if (playing) {
-            SendOverlay(mode = mode, label = sentLabel, onFinished = onSent)
+            SendOverlay(mode = MessageMode.NORMAL, label = sentLabel, onFinished = onSent)
         }
     }
 
@@ -290,84 +287,6 @@ private fun rememberLastNonNull(value: String?): String? {
     var last by remember { mutableStateOf(value) }
     if (value != null && value != last) last = value
     return value ?: last
-}
-
-// Urgent is not a label: queueTrustedMessage passes Priority.URGENT, which doubles the spray
-// budget from 4 copies to 8 and cuts the bundle lifetime from 24 hours to 6
-// (ProtocolConfig.kt:41-44). The second half of that is a real cost to the sender, so the
-// caption says it rather than only promising "faster".
-private fun modeCaption(mode: MessageMode) = when (mode) {
-    MessageMode.NORMAL -> "Private · only the person you choose can read it"
-    MessageMode.URGENT -> "Private · twice as many phones carry it, and it stops trying after 6 hours"
-    // Not reachable from here; SOS is category-first from Home.
-    MessageMode.SOS, MessageMode.SOS_REPLY -> "Reaches anyone nearby who can help"
-}
-
-/** SOS is deliberately absent: it is chosen from Home and has its own screens, not a segment here. */
-private val SELECTABLE_MODES = listOf(MessageMode.NORMAL, MessageMode.URGENT)
-
-/** One inset track, one raised thumb: Normal | Urgent. */
-@Composable
-private fun ModeSelector(selected: MessageMode, onSelect: (MessageMode) -> Unit, modifier: Modifier = Modifier) {
-    val view = LocalView.current
-    val index = SELECTABLE_MODES.indexOf(selected).coerceAtLeast(0)
-    val thumbColor by animateColorAsState(
-        if (selected == MessageMode.URGENT) Ink.amberSurface else Ink.thumb,
-        tween(200), label = "thumb"
-    )
-    BoxWithConstraints(
-        modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Ink.inset)
-            .padding(4.dp)
-    ) {
-        val segment = maxWidth / SELECTABLE_MODES.size
-        val offset by animateDpAsState(segment * index, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), label = "thumb x")
-        Box(
-            Modifier
-                .offset(x = offset)
-                .width(segment)
-                .fillMaxHeight()
-                .clayShadow(22.dp, elevation = 4.dp, color = Color.Black.copy(alpha = 0.5f))
-                .clip(RoundedCornerShape(50))
-                .background(thumbColor)
-        )
-        Row(Modifier.fillMaxSize()) {
-            SELECTABLE_MODES.forEach { mode ->
-                val active = mode == selected
-                val labelColor by animateColorAsState(
-                    when {
-                        !active -> Ink.muted
-                        mode == MessageMode.NORMAL -> Ink.text
-                        else -> mode.accent()
-                    },
-                    tween(200), label = "label"
-                )
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            if (mode != selected) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onSelect(mode)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        if (mode == MessageMode.NORMAL) "Normal" else "Urgent",
-                        color = labelColor,
-                        fontSize = 16.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

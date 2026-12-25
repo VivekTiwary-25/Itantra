@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.app
 
+import com.chmod777.itantra.rules.SosReceiving
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -33,8 +34,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -71,8 +70,12 @@ internal fun SettingsScreen(
     contacts: List<TrustedContact>,
     contactError: String? = null,
     onDismissContactError: () -> Unit = {},
-    availableToHelp: Boolean,
-    onAvailableChange: (Boolean) -> Unit,
+    on: Boolean,
+    onTurnOn: (Boolean) -> Unit,
+    receiving: SosReceiving,
+    onReceivingChange: (SosReceiving) -> Unit,
+    onSetup: () -> Unit,
+    onSosHistory: () -> Unit,
     onRenameSelf: (String) -> Unit,
     onAddContact: () -> Unit,
     onRenameContact: (TrustedContact, String) -> Unit,
@@ -88,6 +91,7 @@ internal fun SettingsScreen(
     var name by rememberSaveable(selfName) { mutableStateOf(selfName) }
     var renaming by remember { mutableStateOf<TrustedContact?>(null) }
     var removing by remember { mutableStateOf<TrustedContact?>(null) }
+    var sounding by remember { mutableStateOf<TrustedContact?>(null) }
 
     Column(
         modifier
@@ -166,35 +170,14 @@ internal fun SettingsScreen(
             )
 
             Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Ink.surface)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Available to help nearby users", color = Ink.text, fontSize = 16.sp)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Lets a stranger's SOS reach this phone. Uses more battery.",
-                        color = Ink.muted,
-                        fontSize = 13.sp
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = availableToHelp,
-                    onCheckedChange = onAvailableChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Ink.onGold,
-                        checkedTrackColor = Ink.gold,
-                        uncheckedThumbColor = Ink.muted,
-                        uncheckedTrackColor = Ink.inset,
-                    )
-                )
-            }
+            SwitchRow("iTantra is on", "Off means no messages and no SOS, until you switch it on again.", on, onTurnOn)
+
+            Spacer(Modifier.height(22.dp))
+            SectionLabel("When someone nearby sends an SOS")
+            ReceivingChoice(receiving, onReceivingChange)
+
+            Spacer(Modifier.height(22.dp))
+            QuietHours()
 
             Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,11 +204,16 @@ internal fun SettingsScreen(
                         contact = contact,
                         onRename = { renaming = contact },
                         onRemove = { removing = contact },
+                        onSound = { sounding = contact },
                     )
                 }
             }
 
             Spacer(Modifier.height(24.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+            LinkRow("Setup", "What Android has to allow, and what is still missing.", onSetup)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+            LinkRow("Past SOS chats", "They are kept, and nobody can change them.", onSosHistory)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
             // The "prove it" card is the demo: a judge should be invited to switch the radios
             // off and watch it keep working, which means it has to be replayable.
@@ -276,6 +264,8 @@ internal fun SettingsScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    sounding?.let { contact -> ContactSoundDialog(contact, onClose = { sounding = null }) }
 
     renaming?.let { contact ->
         var newName by remember(contact) { mutableStateOf(contact.localName) }
@@ -338,7 +328,7 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(
         text,
         color = Ink.muted,
@@ -369,7 +359,7 @@ private fun QrBlock(code: String) {
 }
 
 @Composable
-private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: () -> Unit) {
+private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: () -> Unit, onSound: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -403,6 +393,10 @@ private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: 
                 onDismissRequest = { menuOpen = false },
                 containerColor = Ink.surfaceRaised
             ) {
+                DropdownMenuItem(
+                    text = { Text("Sound", color = Ink.text) },
+                    onClick = { menuOpen = false; onSound() }
+                )
                 DropdownMenuItem(
                     text = { Text("Rename", color = Ink.text) },
                     onClick = { menuOpen = false; onRename() }

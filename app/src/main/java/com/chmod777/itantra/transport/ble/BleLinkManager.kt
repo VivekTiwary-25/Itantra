@@ -7,6 +7,14 @@ import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.LinkSlot
+import com.chmod777.itantra.rules.LinkSlots
+import com.chmod777.itantra.rules.Pace
+import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.rules.RadioPace
+import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.sos.NearbyPhone
+import com.chmod777.itantra.sos.SosSignal
 import com.chmod777.itantra.transport.ConnectionRolePolicy
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.PeerLink
@@ -27,7 +35,7 @@ data class ObservedPeer(
     val shortIdHex: String,
     val rssi: Int,
     val sosActive: Boolean,
-    val availableToHelp: Boolean,
+    val receiving: SosReceiving,
     val lastSeenAgoMs: Long,
     val linked: Boolean,
 )
@@ -52,6 +60,7 @@ class BleLinkManager(
     private val config: ProtocolConfig,
     private val clock: DtnClock,
     private val metrics: MetricsSink,
+    private val plan: PlanConfig = PlanConfig.DEFAULT,
     private val onLinkReady: (PeerLink) -> Unit,
 ) {
     private class Observation(
@@ -70,11 +79,23 @@ class BleLinkManager(
     private val connecting = ConcurrentHashMap.newKeySet<String>()
     /** Device addresses with a client attempt in flight: one GATT client per peer device, ever. */
     private val connectingAddresses = ConcurrentHashMap.newKeySet<String>()
-    private val prioritized = ConcurrentHashMap.newKeySet<String>()
+    private val slots = LinkSlots(plan)
+    @Volatile private var wanted: Set<String> = emptySet()
+    @Volatile private var kept: Set<String> = emptySet()
+    /** Peers this phone connected to because of an SOS. */
+    private val sosLinks = ConcurrentHashMap.newKeySet<String>()
+    /** When a peer was last connected, so that in a crowd everyone gets a turn. */
+    private val lastVisitMs = ConcurrentHashMap<String, Long>()
 
     @Volatile private var localShortId = Primitives.randomBytes(LinkFrame.SHORT_ID_BYTES)
     @Volatile private var lastRotationMs = clock.elapsedMs()
-    @Volatile private var flags = 0
+    @Volatile private var receiving = SosReceiving.NORMAL
+    @Volatile private var signal = SosSignal.NONE
+    @Volatile private var helping = false
+    /** There is something to deliver, or the user is looking at the app. */
+    @Volatile var busy = false
+    @Volatile private var pace = RadioPace(Pace.MEDIUM, Pace.MEDIUM)
+    @Volatile private var advertised: AdvertisementPayload? = null
 
     private val advertiser = BleAdvertiser(context, metrics)
     private val scanner = BleScanner(context, metrics)
@@ -83,6 +104,8 @@ class BleLinkManager(
     }
     private var tickJob: Job? = null
     @Volatile private var serverUp = false
+    /** Android allows few scan starts, so one that came too soon is made up for later. */
+    @Volatile private var scanDue = false
 
     private val mutablePeers = MutableStateFlow<List<ObservedPeer>>(emptyList())
     val peers: StateFlow<List<ObservedPeer>> = mutablePeers
@@ -114,37 +137,61 @@ class BleLinkManager(
         publishStatus()
     }
 
-    /** Sets SOS-active / available-to-help capability flags and re-advertises. */
-    fun setFlags(sosActive: Boolean, availableToHelp: Boolean) {
-        val newFlags = (if (sosActive) AdvertisementPayload.FLAG_SOS_ACTIVE else 0) or
-            (if (availableToHelp) AdvertisementPayload.FLAG_AVAILABLE_TO_HELP else 0)
-        if (newFlags == flags) return
-        flags = newFlags
-        startAdvertising()
+    /** What this phone tells everyone in range. Takes effect at once. */
+    fun setSignal(signal: SosSignal, receiving: SosReceiving, helping: Boolean) {
+        this.signal = signal
+        this.receiving = receiving
+        this.helping = helping
+        refreshRadio()
     }
 
-    fun prioritize(shortIdHexes: List<String>) {
-        prioritized.clear()
-        prioritized.addAll(shortIdHexes)
+    fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
+        wanted = connectTo
+        kept = keep
     }
 
-    fun rssiSamples(shortIdHex: String): List<Int> = observations[shortIdHex]?.let { synchronized(it.samples) { it.samples.toList() } } ?: emptyList()
-
-    fun helpersInRange(): List<String> {
+    /** Phones heard lately. Every field is a hint from the signal, which anyone could fake. */
+    fun nearby(): List<NearbyPhone> {
         val now = clock.elapsedMs()
-        return observations.filter { (_, o) -> o.hit.payload.availableToHelp && now - o.lastSeenMs < config.peerStaleMs }.keys.toList()
+        return observations.filter { (_, o) -> now - o.lastSeenMs < config.peerStaleMs }.map { (id, o) ->
+            val samples = synchronized(o.samples) { o.samples.sorted() }
+            NearbyPhone(
+                shortIdHex = id,
+                signalDbm = if (samples.size >= MIN_SAMPLES) samples[samples.size / 2] else null,
+                receiving = o.hit.payload.receiving,
+                sosOpen = o.hit.payload.sosActive,
+                help = o.hit.payload.help,
+            )
+        }
+    }
+
+    private fun payload() = AdvertisementPayload.of(localShortId, receiving, signal.open, signal.help, clock.elapsedMs() - signal.startedAtMs)
+
+    /** Restarts signalling or listening only when what they should do has changed. */
+    private fun refreshRadio() {
+        val now = clock.elapsedMs()
+        val heard = observations.values.count { now - it.lastSeenMs < config.peerStaleMs }
+        val next = RadioPace.of(signal.open, helping, receiving == SosReceiving.FIRST_RESPONDER, heard, busy, plan)
+        val before = pace
+        pace = next
+        if (next.signal != before.signal || payload() != advertised) startAdvertising()
+        if (next.listen != before.listen) startScan()
     }
 
     private fun startAdvertising() {
-        advertiser.start(AdvertisementPayload(AdvertisementPayload.VERSION, flags, localShortId)) { publishStatus() }
+        val payload = payload()
+        advertised = payload
+        advertiser.start(payload, pace.signal) { publishStatus() }
     }
 
     private fun startScan() {
         if (!scanLimiter.tryAcquire(clock.elapsedMs())) {
             metrics.record("scan_start_deferred", emptyMap())
+            scanDue = true
             return
         }
-        scanner.start(onHit = ::onHit, onFailure = { publishStatus() })
+        scanDue = false
+        scanner.start(pace.listen, onHit = ::onHit, onFailure = { publishStatus() })
         publishStatus()
     }
 
@@ -169,32 +216,62 @@ class BleLinkManager(
     private fun tick() {
         val now = clock.elapsedMs()
         observations.entries.removeIf { now - it.value.lastSeenMs > config.peerStaleMs * 4 }
+        if (lastVisitMs.size > MAX_VISITS) lastVisitMs.entries.removeIf { now - it.value > REVISIT_MS }
         server.sweep()
         links.values.forEach { it.sweepReassembly() }
-        if (!scanner.scanning) startScan()
+        if (!scanner.scanning || scanDue) startScan()
+        refreshRadio()
         maybeRotateShortId(now)
-        val candidates = observations.entries
-            .filter { now - it.value.lastSeenMs < config.peerStaleMs }
-            .sortedByDescending { it.key in prioritized }
-        for ((id, observation) in candidates) {
-            if (id in connecting) continue
-            val address = observation.hit.device.address
-            // Also by address: a peer that restarted Emergency mode advertises a new short ID, and a
-            // second GATT client to the same device makes its server mix up both clients' frames.
-            val alreadyLinked = links.containsKey(id) || linkedAddresses.containsValue(address) || address in connectingAddresses
-            val decision = policy.decide(
-                localShortId = localShortId,
-                peerShortId = observation.hit.payload.shortId,
-                firstSeenMs = observation.firstSeenMs,
-                nowMs = now,
-                alreadyLinked = alreadyLinked,
-                activeLinks = links.size + connecting.size,
-                attemptsInLastMinute = attemptLimiter.count(id, now),
-            )
-            if (decision == ConnectionRolePolicy.Decision.INITIATE) connect(id, observation)
-        }
+        val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
+        val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
+        val unlinked = heard.filter { (id, o) -> !isLinkedOrConnecting(id, o.hit.device.address) }
+        val waiting = unlinked.any { (id, _) -> now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
+        slots.toDrop(openSlots(now), sosNearby, waiting).forEach { drop(it, "making room") }
+        val (forSos, forMessages) = unlinked.partition { it.key in wanted }
+        forSos.forEach { (id, observation) -> consider(id, observation, now, forSos = true, sosNearby) }
+        // Whoever has not been visited for longest comes first.
+        forMessages.sortedBy { lastVisitMs[it.key] ?: Long.MIN_VALUE }.forEach { (id, observation) -> consider(id, observation, now, forSos = false, sosNearby) }
         publishPeers(now)
         publishStatus()
+    }
+
+    private fun isLinkedOrConnecting(id: String, address: String): Boolean =
+        // Also by address: a phone that restarted iTantra has a new short ID, and a second GATT client to
+        // the same device makes its server mix up both clients' frames.
+        id in connecting || links.containsKey(id) || linkedAddresses.containsValue(address) || address in connectingAddresses
+
+    private fun openSlots(now: Long): List<LinkSlot> = links.map { (id, link) ->
+        val sosPeer = observations[id]?.hit?.payload?.sosActive == true
+        LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = now - link.readyAtNs / 1_000_000)
+    } + connecting.filter { !links.containsKey(it) }.map { LinkSlot(it, sos = it in sosLinks, keep = true, openForMs = 0) }
+
+    private fun drop(id: String, why: String) {
+        val link = links[id] ?: return
+        metrics.record("link_dropped", mapOf("link" to link.linkId, "why" to why))
+        lastVisitMs[id] = clock.elapsedMs()
+        scope.launch { link.close() }
+    }
+
+    private fun consider(id: String, observation: Observation, now: Long, forSos: Boolean, sosNearby: Boolean) {
+        val decision = policy.decide(
+            localShortId = localShortId,
+            peerShortId = observation.hit.payload.shortId,
+            firstSeenMs = observation.firstSeenMs,
+            nowMs = now,
+            alreadyLinked = false,
+            activeLinks = 0, // Places are decided below, where SOS and messages differ.
+            attemptsInLastMinute = attemptLimiter.count(id, now),
+            forSos = forSos,
+        )
+        if (decision != ConnectionRolePolicy.Decision.INITIATE) return
+        val open = openSlots(now)
+        when (val place = if (forSos) slots.forSos(open) else slots.forMessages(open, sosNearby)) {
+            LinkSlots.Decision.Wait -> return
+            LinkSlots.Decision.Open -> Unit
+            is LinkSlots.Decision.OpenAfterDropping -> drop(place.id, "sos")
+        }
+        if (forSos) sosLinks += id else sosLinks -= id
+        connect(id, observation)
     }
 
     private fun connect(id: String, observation: Observation) {
@@ -232,7 +309,7 @@ class BleLinkManager(
             drop.closeKeepingConnection()
             if (keep === existing) return
         }
-        // A different short ID on the same device means the peer restarted Emergency mode:
+        // A different short ID on the same device means the peer restarted iTantra:
         // its old session is gone, so our old link to it is stale.
         address?.let { addr ->
             linkedAddresses.filter { (other, otherAddr) -> otherAddr == addr && other !== link }.keys.forEach { stale ->
@@ -247,6 +324,8 @@ class BleLinkManager(
             link.stateFlow.first { it == PeerLink.State.CLOSED || it == PeerLink.State.FAILED }
             links.remove(peerId, link)
             linkedAddresses.remove(link)
+            lastVisitMs[peerId] = clock.elapsedMs()
+            if (!links.containsKey(peerId)) sosLinks -= peerId
             publishStatus()
         }
         publishStatus()
@@ -255,7 +334,8 @@ class BleLinkManager(
     /** Rotates the advertised ID (audit #7), only when no link is being set up or held. */
     private fun maybeRotateShortId(now: Long) {
         if (now - lastRotationMs < config.advertisedIdRotationMs) return
-        if (connecting.isNotEmpty() || links.isNotEmpty() || server.activeLinkCount > 0) return
+        // Someone may be on their way to this ID.
+        if (signal.open || helping || connecting.isNotEmpty() || links.isNotEmpty() || server.activeLinkCount > 0) return
         localShortId = Primitives.randomBytes(LinkFrame.SHORT_ID_BYTES)
         lastRotationMs = now
         metrics.record("short_id_rotated", emptyMap())
@@ -268,7 +348,7 @@ class BleLinkManager(
                 shortIdHex = id,
                 rssi = o.hit.rssi,
                 sosActive = o.hit.payload.sosActive,
-                availableToHelp = o.hit.payload.availableToHelp,
+                receiving = o.hit.payload.receiving,
                 lastSeenAgoMs = now - o.lastSeenMs,
                 linked = links.containsKey(id),
             )
@@ -289,5 +369,11 @@ class BleLinkManager(
             localShortIdHex = localShortId.toHex(),
             links = links.size,
         )
+    }
+
+    private companion object {
+        const val MIN_SAMPLES = 3
+        const val REVISIT_MS = 2 * 60_000L
+        const val MAX_VISITS = 1_000
     }
 }

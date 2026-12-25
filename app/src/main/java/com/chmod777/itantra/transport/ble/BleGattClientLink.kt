@@ -225,7 +225,7 @@ class BleGattClientLink(
         private const val MAX_LINGERING = 4
         private val lingering: MutableSet<BleGattClientLink> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
-        /** Releases every lingering GATT client (Emergency mode stopping). */
+        /** Releases every lingering GATT client (the radio is stopping). */
         fun closeAllLingering() = lingering.toList().forEach { it.closeLingering() }
     }
 }

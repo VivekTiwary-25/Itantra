@@ -13,6 +13,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.ParcelUuid
 import com.chmod777.itantra.metrics.MetricsSink
+import com.chmod777.itantra.rules.Pace
 
 /**
  * BLE advertiser (spec §4.1, audit #7). Payload is exactly the 10-byte service
@@ -31,14 +32,20 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
         private set
     private var callback: AdvertiseCallback? = null
 
-    fun start(payload: AdvertisementPayload, onStatus: (Status) -> Unit) {
+    fun start(payload: AdvertisementPayload, pace: Pace, onStatus: (Status) -> Unit) {
         stop()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val advertiser = adapter?.bluetoothLeAdvertiser
         if (adapter == null || !adapter.isEnabled) return publish(Status.Failed("Bluetooth is off"), onStatus)
         if (advertiser == null) return publish(Status.Failed("BLE advertising unsupported on this phone"), onStatus)
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setAdvertiseMode(
+                when (pace) {
+                    Pace.FAST -> AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY // every 100 ms
+                    Pace.MEDIUM -> AdvertiseSettings.ADVERTISE_MODE_BALANCED // every 250 ms
+                    Pace.SLOW -> AdvertiseSettings.ADVERTISE_MODE_LOW_POWER // every second
+                },
+            )
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true)
             .setTimeout(0)
@@ -101,7 +108,7 @@ class BleScanner(private val context: Context, private val metrics: MetricsSink)
         private set
     private var callback: ScanCallback? = null
 
-    fun start(onHit: (ScanHit) -> Unit, onFailure: (String) -> Unit): Boolean {
+    fun start(pace: Pace, onHit: (ScanHit) -> Unit, onFailure: (String) -> Unit): Boolean {
         stop()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val scanner = adapter?.bluetoothLeScanner
@@ -114,7 +121,13 @@ class BleScanner(private val context: Context, private val metrics: MetricsSink)
             .setServiceData(ParcelUuid(GattProfile.SERVICE_UUID), byteArrayOf(AdvertisementPayload.VERSION.toByte()), byteArrayOf(0xFF.toByte()))
             .build()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(
+                when (pace) {
+                    Pace.FAST -> ScanSettings.SCAN_MODE_LOW_LATENCY
+                    Pace.MEDIUM -> ScanSettings.SCAN_MODE_BALANCED
+                    Pace.SLOW -> ScanSettings.SCAN_MODE_LOW_POWER
+                },
+            )
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .setReportDelay(0)
             .build()

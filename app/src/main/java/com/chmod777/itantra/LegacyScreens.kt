@@ -99,7 +99,6 @@ import androidx.core.content.ContextCompat
 import com.chmod777.itantra.ui.theme.SIH_iTantraTheme
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.network.RecipientOption
-import com.chmod777.itantra.service.EmergencyState
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.ui.lab.NetworkLabActivity
 import com.chmod777.itantra.transport.BluetoothRfcommTransport
@@ -166,9 +165,6 @@ internal fun MainScreen(
     pairedDevices: List<com.chmod777.itantra.transport.PairedBluetoothDevice>,
     onConnect: (String) -> Unit,
     onListen: () -> Unit,
-    emergencyState: EmergencyState,
-    onStartEmergency: () -> Unit,
-    onStopEmergency: () -> Unit,
     onOpenNetwork: () -> Unit,
     useLegacyTransport: Boolean,
     onLegacyTransportChange: (Boolean) -> Unit,
@@ -292,9 +288,6 @@ internal fun MainScreen(
                 Text("PLAY LAST RECORDING")
             }
             NetworkControls(
-                emergencyState = emergencyState,
-                onStart = onStartEmergency,
-                onStop = onStopEmergency,
                 onOpenNetwork = onOpenNetwork,
                 useLegacyTransport = useLegacyTransport,
                 onLegacyTransportChange = onLegacyTransportChange,
@@ -954,9 +947,6 @@ internal fun directionLabel(message: Message): String =
 
 @Composable
 internal fun NetworkControls(
-    emergencyState: EmergencyState,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
     onOpenNetwork: () -> Unit,
     useLegacyTransport: Boolean,
     onLegacyTransportChange: (Boolean) -> Unit,
@@ -964,21 +954,8 @@ internal fun NetworkControls(
 ) {
     val nearbyLinks by ItantraNetwork.nearbyLinkCount.collectAsState(initial = 0)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = when (emergencyState) {
-                EmergencyState.Off -> "Emergency mode: off"
-                EmergencyState.Starting -> "Emergency mode: starting…"
-                EmergencyState.On -> "Emergency mode: on • $nearbyLinks nearby link(s)"
-                is EmergencyState.Error -> "Emergency mode: ${emergencyState.message}"
-            },
-            color = Color(0xFF91A2B4)
-        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (emergencyState == EmergencyState.On || emergencyState == EmergencyState.Starting) {
-                Button(onClick = onStop) { Text("STOP EMERGENCY MODE") }
-            } else {
-                Button(onClick = onStart) { Text("START EMERGENCY MODE") }
-            }
+            Text("$nearbyLinks connected", color = Color(0xFF91A2B4))
             TextButton(onClick = onOpenNetwork) { Text("Contacts & network") }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

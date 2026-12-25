@@ -1,6 +1,16 @@
 package com.chmod777.itantra.rules
 
-enum class SignalBand { STRONG, MEDIUM, WEAK }
+enum class SignalBand {
+    STRONG, MEDIUM, WEAK;
+
+    companion object {
+        fun of(dbm: Int, config: PlanConfig) = when {
+            dbm >= config.signalStrongDbm -> STRONG
+            dbm >= config.signalMediumDbm -> MEDIUM
+            else -> WEAK
+        }
+    }
+}
 
 /** What is known about who is helping someone. */
 enum class HelpState { NOBODY, OUT_OF_CONTACT, COMING, HERE }

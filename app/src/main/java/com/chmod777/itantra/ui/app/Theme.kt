@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * Field-radio palette: matte navy surfaces, gold primary, amber Urgent, warm-red SOS.
+ * Field-radio palette: matte navy surfaces, gold primary, warm-red SOS.
  *
  * Every colour is opaque. This runs on a phone held at arm's length in daylight or in the dark,
  * so translucency and thin greys both lose. Carried over unchanged from the demo build.
@@ -26,21 +26,16 @@ object Ink {
     val goldLight = Color(0xFFFFD07A)
     val goldDark = Color(0xFFC87508)
     val onGold = Color(0xFF2C1800)
-    val amber = Color(0xFFD9A04A)
-    val amberSurface = Color(0xFF2A2215)
     val sos = Color(0xFFE0604F)
     val sosLight = Color(0xFFF08A78)
     val sosSurface = Color(0xFF2A171A)
     val unread = Color(0xFF6FD4DF)
 
-    /** The raised thumb of the Normal/Urgent selector; the demo had it inline in the composer. */
-    val thumb = Color(0xFF223549)
 }
 
-/** Normal is gold, Urgent amber, SOS warm red — the one place that mapping is written down. */
+/** Normal is gold, SOS warm red. */
 fun MessageMode.accent(): Color = when (this) {
     MessageMode.NORMAL -> Ink.gold
-    MessageMode.URGENT -> Ink.amber
     MessageMode.SOS, MessageMode.SOS_REPLY -> Ink.sos
 }
 

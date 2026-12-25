@@ -1,5 +1,6 @@
 package com.chmod777.itantra.protocol
 
+import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.protocol.cbor.Cbor
 import com.chmod777.itantra.protocol.cbor.CborCodec
@@ -15,6 +16,7 @@ import com.chmod777.itantra.protocol.cbor.int
 import com.chmod777.itantra.protocol.cbor.requireOnlyKeys
 import com.chmod777.itantra.protocol.cbor.text
 import com.chmod777.itantra.protocol.cbor.uint
+import com.chmod777.itantra.rules.HelpState
 
 /**
  * Protocol frames carried only inside Noise transport messages (spec §24–§29, §36–§42).
@@ -52,23 +54,27 @@ enum class FrameType(val wire: Int, val decoder: (Cbor.Map, ProtocolConfig) -> P
     BUNDLE_ACK(5, BundleAckFrame::decode),
     TOMBSTONE(6, TombstoneFrame::decode),
     SOS_OFFER(10, SosOfferFrame::decode),
-    SOS_ACCEPT(11, SosSimpleFrame::decode),
+    SOS_ACCEPT(11, SosAcceptFrame::decode),
     SOS_DECLINE(12, SosSimpleFrame::decode),
     SOS_CONFIRM(13, SosSimpleFrame::decode),
-    SOS_BUSY(14, SosSimpleFrame::decode),
     SOS_CHAT(15, SosChatFrame::decode),
     SOS_END(16, SosSimpleFrame::decode),
-    SOS_REQUEST(17, SosRequestFrame::decode),
     SOS_CANCEL(18, SosCancelFrame::decode),
     /** Helper: "still going". Renews the promise made by accepting. */
     SOS_GOING(19, SosSimpleFrame::decode),
     PROBE(20, ProbeFrame::decode),
     PROBE_ECHO(21, ProbeEchoFrame::decode),
-    /** Asker: the promise ran out, so this helper is no longer the one who is coming. */
-    SOS_RELEASED(22, SosSimpleFrame::decode),
     /** Asker: "Helper is here". */
     SOS_ARRIVED(23, SosSimpleFrame::decode),
-    SOS_CODE(24, SosCodeFrame::decode);
+    SOS_CODE(24, SosCodeFrame::decode),
+    /** Asker: what they have said so far. */
+    SOS_WORDS(25, SosWordsFrame::decode),
+    /** Asker to everyone who is not the helper: is somebody helping? */
+    SOS_STATE(26, SosStateFrame::decode),
+    /** Either side: "I have your lines up to here". Also the receipt for an offer. */
+    SOS_SYNC(27, SosSyncFrame::decode),
+    /** After either phone restarted: proof, both ways, of being the same two phones. */
+    SOS_RESUME(28, SosResumeFrame::decode);
 
     companion object {
         fun fromWire(value: Long): FrameType? = entries.firstOrNull { it.wire.toLong() == value }
@@ -292,12 +298,13 @@ enum class SosCategory(val wire: Int, val label: String) {
 private const val SOS_LANGUAGE_MAX = 16
 
 /**
- * Minimal pre-accept SOS disclosure (spec §34 minus credential-present, audit G).
- * The incident key signs the immutable fields (audit #5, domain `itantra-v1/sos-offer`).
+ * "I need help", to one phone over one encrypted connection. The signature covers [channel], the
+ * hash of that connection's handshake, so a phone that receives it cannot pass it on as its own.
  */
 class SosOfferFrame(
     val sosId: ByteArray,
-    val category: SosCategory,
+    /** Goes up when the sender asks loudly again. */
+    val round: Int,
     val language: String,
     val ageMs: Long,
     val incidentPublicKey: ByteArray,
@@ -307,28 +314,141 @@ class SosOfferFrame(
     override fun toMap() = cborMap {
         put(0, type.wire)
         put(1, sosId)
-        put(2, category.wire)
+        put(2, round)
         put(3, language)
         put(4, ageMs)
         put(5, incidentPublicKey)
         put(6, signature)
     }
 
-    companion object {
-        fun signedBytes(sosId: ByteArray, category: SosCategory, language: String, incidentPublicKey: ByteArray): ByteArray =
-            CborCodec.encode(cborMap { put(1, sosId); put(2, category.wire); put(3, language); put(4, incidentPublicKey) })
+    fun signedBytes(channel: ByteArray) = signedBytes(sosId, round, language, incidentPublicKey, channel)
 
-        fun decode(map: Cbor.Map, config: ProtocolConfig): SosOfferFrame {
+    companion object {
+        const val MAX_AGE_MS = 30L * 24 * 60 * 60_000
+        const val MAX_ROUND = 1_000
+
+        fun signedBytes(sosId: ByteArray, round: Int, language: String, incidentPublicKey: ByteArray, channel: ByteArray): ByteArray =
+            CborCodec.encode(cborMap { put(1, sosId); put(2, round); put(3, language); put(4, incidentPublicKey); put(5, channel) })
+
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosOfferFrame {
             map.expectType(FrameType.SOS_OFFER)
             map.requireOnlyKeys(0, 1, 2, 3, 4, 5, 6)
             return SosOfferFrame(
                 sosId = map.bytes(1, ID_BYTES),
-                category = SosCategory.fromWire(map.uint(2)),
+                round = map.int(2, 0..MAX_ROUND),
                 language = map.text(3, SOS_LANGUAGE_MAX, minBytes = 1),
-                ageMs = map.uint(4, 0..config.activeSosIdleTimeoutMs),
+                ageMs = map.uint(4, 0..MAX_AGE_MS),
                 incidentPublicKey = map.bytes(5, Primitives.KEY_BYTES),
                 signature = map.bytes(6, Primitives.SIGNATURE_BYTES),
             )
+        }
+    }
+}
+
+/** Everything the sender has said so far. A later [sequence] replaces an earlier one. */
+class SosWordsFrame(val sosId: ByteArray, val sequence: Long, val language: String, val category: SosCategory?, val text: String) : ProtocolFrame {
+    override val type = FrameType.SOS_WORDS
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, sequence)
+        put(3, language)
+        put(4, category?.wire ?: 0)
+        put(5, text)
+    }
+
+    companion object {
+        fun decode(map: Cbor.Map, config: ProtocolConfig): SosWordsFrame {
+            map.expectType(FrameType.SOS_WORDS)
+            map.requireOnlyKeys(0, 1, 2, 3, 4, 5)
+            return SosWordsFrame(
+                sosId = map.bytes(1, ID_BYTES),
+                sequence = map.uint(2, 0..0xFFFF_FFFFL),
+                language = map.text(3, SOS_LANGUAGE_MAX, minBytes = 1),
+                category = map.uint(4).takeIf { it != 0L }?.let(SosCategory::fromWire),
+                text = map.text(5, config.sosChatTextMaxBytes),
+            )
+        }
+    }
+}
+
+/** Helper: "I'm coming". The secret lets the same helper return after a restart. */
+class SosAcceptFrame(val sosId: ByteArray, val resumeSecret: ByteArray) : ProtocolFrame {
+    override val type = FrameType.SOS_ACCEPT
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, resumeSecret)
+    }
+
+    companion object {
+        const val SECRET_BYTES = 32
+
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosAcceptFrame {
+            map.expectType(FrameType.SOS_ACCEPT)
+            map.requireOnlyKeys(0, 1, 2)
+            return SosAcceptFrame(map.bytes(1, ID_BYTES), map.bytes(2, SECRET_BYTES))
+        }
+    }
+}
+
+/**
+ * Proof of knowing the secret from the accept. The helper sends one and the sender answers with its
+ * own, so neither can be fooled. Each is made for one connection and one direction only, so whoever
+ * sees it can neither use it elsewhere nor send it back.
+ */
+class SosResumeFrame(val sosId: ByteArray, val proof: ByteArray) : ProtocolFrame {
+    override val type = FrameType.SOS_RESUME
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, proof)
+    }
+
+    companion object {
+        private const val PROOF_BYTES = 32
+
+        fun proof(fromHelper: Boolean, sosId: ByteArray, secret: ByteArray, channel: ByteArray) =
+            Primitives.sha256(Domains.SOS_RESUME, byteArrayOf(if (fromHelper) 1 else 2), sosId, secret, channel)
+
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosResumeFrame {
+            map.expectType(FrameType.SOS_RESUME)
+            map.requireOnlyKeys(0, 1, 2)
+            return SosResumeFrame(map.bytes(1, ID_BYTES), map.bytes(2, PROOF_BYTES))
+        }
+    }
+}
+
+class SosStateFrame(val sosId: ByteArray, val help: HelpState) : ProtocolFrame {
+    override val type = FrameType.SOS_STATE
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, help.ordinal)
+    }
+
+    companion object {
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosStateFrame {
+            map.expectType(FrameType.SOS_STATE)
+            map.requireOnlyKeys(0, 1, 2)
+            return SosStateFrame(map.bytes(1, ID_BYTES), HelpState.entries[map.int(2, HelpState.entries.indices)])
+        }
+    }
+}
+
+class SosSyncFrame(val sosId: ByteArray, val nextSequence: Long) : ProtocolFrame {
+    override val type = FrameType.SOS_SYNC
+    override fun toMap() = cborMap {
+        put(0, type.wire)
+        put(1, sosId)
+        put(2, nextSequence)
+    }
+
+    companion object {
+        fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosSyncFrame {
+            map.expectType(FrameType.SOS_SYNC)
+            map.requireOnlyKeys(0, 1, 2)
+            return SosSyncFrame(map.bytes(1, ID_BYTES), map.uint(2, 0..0xFFFF_FFFFL))
         }
     }
 }
@@ -343,8 +463,8 @@ class SosSimpleFrame(override val type: FrameType, val sosId: ByteArray) : Proto
     companion object {
         // Not a stored set: this companion is initialised while FrameType's entries are still being built.
         private fun isSimple(type: FrameType) = when (type) {
-            FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_BUSY, FrameType.SOS_END,
-            FrameType.SOS_GOING, FrameType.SOS_RELEASED, FrameType.SOS_ARRIVED -> true
+            FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_END,
+            FrameType.SOS_GOING, FrameType.SOS_ARRIVED -> true
             else -> false
         }
 
@@ -405,111 +525,22 @@ class SosChatFrame(val sosId: ByteArray, val sequence: Long, val language: Strin
     }
 }
 
-/** Multi-hop SOS request (spec §40). Mutable relay fields are excluded from the signature. */
-class SosRequestFrame(
-    val sosId: ByteArray,
-    val requestFrameId: ByteArray,
-    val incidentPublicKey: ByteArray,
-    val category: SosCategory,
-    val language: String,
-    val ageMs: Long,
-    val remainingTtlMs: Long,
-    val hopCount: Int,
-    val hopLimit: Int,
-    val signature: ByteArray,
-) : ProtocolFrame {
-    override val type = FrameType.SOS_REQUEST
-    override fun toMap() = cborMap {
-        put(0, type.wire)
-        put(1, sosId)
-        put(2, requestFrameId)
-        put(3, incidentPublicKey)
-        put(4, category.wire)
-        put(5, language)
-        put(6, ageMs)
-        put(7, remainingTtlMs)
-        put(8, hopCount)
-        put(9, hopLimit)
-        put(10, signature)
-    }
-
-    fun signedBytes(): ByteArray = signedBytes(sosId, requestFrameId, incidentPublicKey, category, language, hopLimit)
-
-    fun forwarded(extraAgeMs: Long): SosRequestFrame = SosRequestFrame(
-        sosId, requestFrameId, incidentPublicKey, category, language,
-        ageMs + extraAgeMs, (remainingTtlMs - extraAgeMs).coerceAtLeast(0), hopCount + 1, hopLimit, signature,
-    )
-
-    companion object {
-        const val MAX_HOP_LIMIT = 8
-
-        fun signedBytes(
-            sosId: ByteArray,
-            requestFrameId: ByteArray,
-            incidentPublicKey: ByteArray,
-            category: SosCategory,
-            language: String,
-            hopLimit: Int,
-        ): ByteArray = CborCodec.encode(
-            cborMap {
-                put(1, sosId)
-                put(2, requestFrameId)
-                put(3, incidentPublicKey)
-                put(4, category.wire)
-                put(5, language)
-                put(6, hopLimit)
-            },
-        )
-
-        fun decode(map: Cbor.Map, config: ProtocolConfig): SosRequestFrame {
-            map.expectType(FrameType.SOS_REQUEST)
-            map.requireOnlyKeys(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-            val hopLimit = map.int(9, 1..MAX_HOP_LIMIT)
-            return SosRequestFrame(
-                sosId = map.bytes(1, ID_BYTES),
-                requestFrameId = map.bytes(2, ID_BYTES),
-                incidentPublicKey = map.bytes(3, Primitives.KEY_BYTES),
-                category = SosCategory.fromWire(map.uint(4)),
-                language = map.text(5, SOS_LANGUAGE_MAX, minBytes = 1),
-                ageMs = map.uint(6, 0..config.activeSosIdleTimeoutMs),
-                remainingTtlMs = map.uint(7, 0..config.sosDiscoveryTtlMs),
-                hopCount = map.int(8, 0..hopLimit),
-                hopLimit = hopLimit,
-                signature = map.bytes(10, Primitives.SIGNATURE_BYTES),
-            )
-        }
-    }
-}
-
-enum class SosEndReason(val wire: Int) {
-    USER_CANCELLED(1),
-    SESSION_ENDED(2),
-    RESPONDER_ACCEPTED(3),
-    EXPIRED(4);
-
-    companion object {
-        fun fromWire(v: Long) = entries.firstOrNull { it.wire.toLong() == v } ?: throw MalformedInputException("bad SOS reason")
-    }
-}
-
-/** Suppression object (spec §42), signed by the incident key. */
-class SosCancelFrame(val sosId: ByteArray, val reason: SosEndReason, val signature: ByteArray) : ProtocolFrame {
+/** "This SOS is over", signed by the SOS's own key, so only the person who sent it can say so. */
+class SosCancelFrame(val sosId: ByteArray, val signature: ByteArray) : ProtocolFrame {
     override val type = FrameType.SOS_CANCEL
     override fun toMap() = cborMap {
         put(0, type.wire)
         put(1, sosId)
-        put(2, reason.wire)
-        put(3, signature)
+        put(2, signature)
     }
 
     companion object {
-        fun signedBytes(sosId: ByteArray, reason: SosEndReason): ByteArray =
-            CborCodec.encode(cborMap { put(1, sosId); put(2, reason.wire) })
+        fun signedBytes(sosId: ByteArray): ByteArray = CborCodec.encode(cborMap { put(1, sosId) })
 
         fun decode(map: Cbor.Map, @Suppress("UNUSED_PARAMETER") config: ProtocolConfig): SosCancelFrame {
             map.expectType(FrameType.SOS_CANCEL)
-            map.requireOnlyKeys(0, 1, 2, 3)
-            return SosCancelFrame(map.bytes(1, ID_BYTES), SosEndReason.fromWire(map.uint(2)), map.bytes(3, Primitives.SIGNATURE_BYTES))
+            map.requireOnlyKeys(0, 1, 2)
+            return SosCancelFrame(map.bytes(1, ID_BYTES), map.bytes(2, Primitives.SIGNATURE_BYTES))
         }
     }
 }

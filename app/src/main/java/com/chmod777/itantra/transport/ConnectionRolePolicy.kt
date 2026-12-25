@@ -21,12 +21,14 @@ class ConnectionRolePolicy(private val config: ProtocolConfig) {
         alreadyLinked: Boolean,
         activeLinks: Int,
         attemptsInLastMinute: Int,
+        /** An SOS does not wait for the other side to call first. */
+        forSos: Boolean = false,
     ): Decision {
         if (alreadyLinked) return Decision.SKIP_ALREADY_LINKED
         if (activeLinks >= config.maxLinks) return Decision.SKIP_LINK_LIMIT
         if (attemptsInLastMinute >= config.connectAttemptsPerPeerPerMinute) return Decision.SKIP_RATE_LIMITED
         val weInitiate = compareUnsigned(localShortId, peerShortId) < 0
-        if (weInitiate) return Decision.INITIATE
+        if (weInitiate || forSos) return Decision.INITIATE
         return if (nowMs - firstSeenMs >= config.roleWaitMs) Decision.INITIATE else Decision.WAIT
     }
 

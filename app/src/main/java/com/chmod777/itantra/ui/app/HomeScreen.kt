@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.app
 
+import com.chmod777.itantra.rules.RadioStatus
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -61,7 +62,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chmod777.itantra.network.ItantraNetwork
-import com.chmod777.itantra.service.EmergencyState
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -77,7 +77,7 @@ internal fun HomeScreen(
     languageCode: String,
     unreadCount: Int,
     isTranscribing: Boolean,
-    emergencyState: EmergencyState,
+    radio: RadioStatus,
     onLanguageSelected: (String) -> Unit,
     /** False when the microphone permission is missing: the take never starts. */
     onStartRecording: () -> Boolean,
@@ -86,10 +86,11 @@ internal fun HomeScreen(
     onHandsFree: () -> Unit,
     onWrite: () -> Unit,
     onLogs: () -> Unit,
-    onStartEmergency: () -> Unit,
-    onStopEmergency: () -> Unit,
+    onFixRadio: () -> Unit,
     onSettings: () -> Unit,
-    onSos: () -> Unit,
+    /** The button was held all the way. */
+    onSendSos: () -> Unit,
+    onOpenOwnSos: () -> Unit,
     /** True while this phone has an SOS of its own in the air. */
     sosInProgress: Boolean = false,
     /** How many people nearby are asking for help right now. */
@@ -203,12 +204,7 @@ internal fun HomeScreen(
             IncomingSosStrip(count = incomingSosCount, onClick = onOpenIncomingSos)
             Spacer(Modifier.height(14.dp))
         }
-        EmergencyStrip(
-            state = emergencyState,
-            onStart = onStartEmergency,
-            onStop = onStopEmergency,
-            modifier = Modifier.fillMaxWidth()
-        )
+        RadioStrip(radio, onFix = onFixRadio, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(14.dp))
         HandsFreeTile(onClick = { if (idle) onHandsFree() }, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(14.dp))
@@ -217,9 +213,7 @@ internal fun HomeScreen(
             BentoTile(Icons.AutoMirrored.Outlined.Chat, "Logs", unreadCount, onClick = { if (idle) onLogs() }, modifier = Modifier.weight(1f))
         }
         Spacer(Modifier.height(14.dp))
-        // Visible, because someone needing it will not go hunting; safe, because it opens a
-        // category picker and sends nothing until a category is chosen and confirmed.
-        SosButton(inProgress = sosInProgress, onClick = { if (idle) onSos() })
+        if (sosInProgress) OwnSosStrip(onClick = onOpenOwnSos) else HoldSosButton(onSend = onSendSos)
         Spacer(Modifier.height(20.dp))
     }
 
@@ -236,37 +230,18 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun SosButton(inProgress: Boolean, onClick: () -> Unit) {
-    Row(
+private fun OwnSosStrip(onClick: () -> Unit) {
+    Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(if (inProgress) Ink.sos else Ink.sosSurface)
+            .background(Ink.sos)
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        Box(
-            Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (inProgress) Color.White else Ink.sos)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(
-                if (inProgress) "SOS sent" else "SOS",
-                color = if (inProgress) Color.White else Ink.sosLight,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                if (inProgress) "Tap to see who is coming" else "Ask anyone nearby for help",
-                color = if (inProgress) Color.White.copy(alpha = 0.85f) else Ink.muted,
-                fontSize = 13.sp
-            )
-        }
+        Text("Your SOS is on", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(2.dp))
+        Text("Tap to see who was asked", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
     }
 }
 
@@ -294,60 +269,64 @@ private fun IncomingSosStrip(count: Int, onClick: () -> Unit) {
     }
 }
 
+/** What is wrong, in words, or null when nothing is. */
+internal val RadioStatus.problem: String?
+    get() = when (this) {
+        RadioStatus.OFF_BY_USER -> "iTantra is off."
+        RadioStatus.NEEDS_PERMISSION -> "iTantra may not use Bluetooth yet."
+        RadioStatus.WAITING_FOR_BLUETOOTH -> "Bluetooth is off."
+        RadioStatus.ON -> null
+    }
+
+/** The button that puts it right. */
+internal val RadioStatus.remedy: String?
+    get() = when (this) {
+        RadioStatus.OFF_BY_USER -> "TURN ON"
+        RadioStatus.NEEDS_PERMISSION -> "ALLOW"
+        RadioStatus.WAITING_FOR_BLUETOOTH -> "SWITCH ON"
+        RadioStatus.ON -> null
+    }
+
 /**
- * Whether this phone is on the mesh, and how many others it can currently see.
- *
- * The count is the honest answer to "is this actually working?", which is the first thing anyone
- * asks of a radio that has no bars. Off is deliberately quiet so it reads as a resting state
- * rather than a fault.
+ * Whether other phones can be reached, and how many are connected. The count is the honest answer
+ * to "is this actually working?", which is the first thing anyone asks of a radio without bars.
  */
 @Composable
-private fun EmergencyStrip(
-    state: EmergencyState,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun RadioStrip(status: RadioStatus, onFix: () -> Unit, modifier: Modifier = Modifier) {
     val nearby by ItantraNetwork.nearbyLinkCount.collectAsState(initial = 0)
-    val on = state == EmergencyState.On || state == EmergencyState.Starting
-    val accent = when (state) {
-        is EmergencyState.Error -> Ink.sos
-        EmergencyState.On -> Ink.gold
-        else -> Ink.quiet
-    }
-    val label = when (state) {
-        EmergencyState.Off -> "Emergency mode off"
-        EmergencyState.Starting -> "Starting…"
-        EmergencyState.On -> if (nearby == 0) "Emergency mode on" else "Emergency mode on · $nearby nearby"
-        is EmergencyState.Error -> state.message
-    }
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(if (state is EmergencyState.Error) Ink.sosSurface else Ink.surface)
+            .background(if (status == RadioStatus.ON) Ink.surface else Ink.sosSurface)
             .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(9.dp).clip(RoundedCornerShape(50)).background(accent))
+        Box(Modifier.size(9.dp).clip(RoundedCornerShape(50)).background(if (status != RadioStatus.ON) Ink.sos else if (nearby > 0) Ink.gold else Ink.quiet))
         Spacer(Modifier.width(11.dp))
         Text(
-            label,
-            color = if (state == EmergencyState.Off) Ink.muted else Ink.body,
+            status.problem ?: when (nearby) {
+                0 -> "On · no phones connected yet"
+                1 -> "On · 1 phone connected"
+                else -> "On · $nearby phones connected"
+            },
+            color = Ink.body,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).padding(vertical = 7.dp)
         )
-        Text(
-            if (on) "STOP" else "START",
-            color = Ink.gold,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable(onClick = if (on) onStop else onStart)
-                .padding(horizontal = 14.dp, vertical = 7.dp)
-        )
+        status.remedy?.let { label ->
+            Text(
+                label,
+                color = Ink.gold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onFix)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        }
     }
 }
 

@@ -29,6 +29,9 @@ class SpeechEngine(context: Context) {
         ttsHelper.speak(text, languageCode)
     }
 
+    /** Safe from any thread, also while [speak] is running. */
+    fun stopSpeaking() = ttsHelper.stopSpeaking()
+
     /** True when [languageCode] has a real voice, as opposed to one Speech can only transcribe. */
     fun canSpeak(languageCode: String): Boolean = ttsHelper.isSupported(languageCode)
 

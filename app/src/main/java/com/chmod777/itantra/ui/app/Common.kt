@@ -81,12 +81,11 @@ fun TopBar(
     }
 }
 
-/** Small restrained mode tag: nothing for Normal, amber "Urgent", red "SOS". */
+/** Small restrained mode tag: nothing for Normal, red "SOS". */
 @Composable
 fun ModeTag(mode: MessageMode, modifier: Modifier = Modifier) {
     val (label, fg, bg) = when (mode) {
         MessageMode.NORMAL -> return
-        MessageMode.URGENT -> Triple("Urgent", Ink.amber, Ink.amberSurface)
         MessageMode.SOS, MessageMode.SOS_REPLY -> Triple("SOS", Ink.sosLight, Ink.sosSurface)
     }
     Row(

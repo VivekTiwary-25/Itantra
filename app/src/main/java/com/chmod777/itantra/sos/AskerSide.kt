@@ -1,0 +1,450 @@
+package com.chmod777.itantra.sos
+
+import com.chmod777.itantra.crypto.Domains
+import com.chmod777.itantra.crypto.Primitives
+import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.protocol.FrameType
+import com.chmod777.itantra.protocol.ProtocolFrame
+import com.chmod777.itantra.protocol.SosAcceptFrame
+import com.chmod777.itantra.protocol.SosCancelFrame
+import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.protocol.SosChatFrame
+import com.chmod777.itantra.protocol.SosCodeFrame
+import com.chmod777.itantra.protocol.SosOfferFrame
+import com.chmod777.itantra.protocol.SosResumeFrame
+import com.chmod777.itantra.protocol.SosSimpleFrame
+import com.chmod777.itantra.protocol.SosStateFrame
+import com.chmod777.itantra.protocol.SosSyncFrame
+import com.chmod777.itantra.protocol.SosWordsFrame
+import com.chmod777.itantra.rules.AskCandidate
+import com.chmod777.itantra.rules.AskSchedule
+import com.chmod777.itantra.rules.HelpState
+import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.session.SessionHandle
+import com.chmod777.itantra.transport.SlidingWindowLimiter
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.security.MessageDigest
+
+/** This phone's own SOS. Every method is called while holding the shared lock. */
+internal class AskerSide(private val s: SosShared) {
+    private class Asked(val receiving: SosReceiving, val sinceMs: Long) {
+        var sessionKey: String? = null
+        var confirmed = false
+    }
+
+    private class Incident(
+        val id: ByteArray,
+        val seed: ByteArray,
+        val publicKey: ByteArray,
+        val startedWallMs: Long,
+        val startedAtMs: Long,
+        var words: SosWords,
+    ) {
+        val hex = id.toHex()
+        var round = 0
+        /** When the current round began. The number of phones asked grows from here. */
+        var roundAtMs = startedAtMs
+        /** When active asking last (re)started. It lasts a limited time. */
+        var askingSinceMs = startedAtMs
+        /** By short ID: phones chosen in this round, whether or not it has reached them yet. */
+        val asked = HashMap<String, Asked>()
+        val retryAt = HashMap<String, Long>()
+        /** Connections that were given the SOS. Only these may answer it. */
+        val askedSessions = HashSet<String>()
+        val declined = HashSet<String>()
+
+        var helperKey: String? = null
+        var helperShortId: String? = null
+        var helperSecret: ByteArray? = null
+        var promise: HelperPromise? = null
+        var trust: SosTrustState? = null
+        var code: CodeExchange? = null
+        var codeRuns = 0
+
+        val chat = ArrayList<SosChatLine>()
+        var chatSequence = 0L
+        /** By helper: the first of my lines meant for them, and the next line expected from them. */
+        val chatFrom = HashMap<String, Long>()
+        val expected = HashMap<String, Long>()
+        var toldHelp = HelpState.NOBODY
+    }
+
+    private val schedule = AskSchedule(s.plan)
+    private val chatLimiter = SlidingWindowLimiter(60_000, s.plan.sosChatPerMinute)
+    private var incident: Incident? = null
+    /** Ended SOS and the proof of it, for phones that were away when it ended. */
+    private val ended = LinkedHashMap<String, ByteArray>()
+
+    val state = MutableStateFlow<OutgoingSosState?>(null)
+    val signal = MutableStateFlow(SosSignal.NONE)
+    val isOpen: Boolean get() = incident != null
+    val openIdHex: String? get() = incident?.hex
+
+    fun restore(saved: List<SavedSos>) {
+        saved.filter { it.mine }.forEach { sos ->
+            sos.cancelSignature?.let { remember(sos.sosIdHex, it) }
+            val seed = sos.signingSeed
+            if (sos.endedWallMs != null || seed == null || incident != null) return@forEach
+            val age = (s.clock.wallMs() - sos.startedWallMs).coerceAtLeast(0)
+            incident = Incident(SosShared.bytes(sos.sosIdHex), seed, sos.publicKey, sos.startedWallMs, s.now - age, sos.words).also { own ->
+                own.chat += sos.lines
+                own.chatSequence = sos.lines.filter { it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
+                own.roundAtMs = s.now
+                // Somebody was on the way or there. They get the usual time to come back.
+                sos.resumeSecret?.let { secret ->
+                    own.helperKey = GONE
+                    own.helperSecret = secret
+                    own.promise = HelperPromise(s.plan, s.now).also { if (sos.arrived) it.arrived() else it.linkLost(s.now) }
+                    own.trust = if (sos.verified) SosTrustState.NEARBY_DEVICE_VERIFIED else SosTrustState.ENCRYPTED_UNVERIFIED
+                    own.toldHelp = help(own)
+                }
+            }
+        }
+        publish()
+    }
+
+    fun start(category: SosCategory?, language: String) {
+        end()
+        val seed = Primitives.randomBytes(32)
+        val publicKey = Primitives.ed25519PublicKey(seed)
+        val own = Incident(SosShared.idFor(publicKey), seed, publicKey, s.clock.wallMs(), s.now, SosWords(0, language, category, ""))
+        incident = own
+        save(own)
+        publish()
+        s.metrics.record("sos_start", emptyMap())
+    }
+
+    fun say(text: String, language: String, category: SosCategory?) {
+        val own = incident ?: return
+        own.words = SosWords(own.words.sequence + 1, language, category, text)
+        save(own)
+        own.askedSessions.forEach { s.post(it, wordsFrame(own)) }
+        publish()
+    }
+
+    /** Asks everyone again. Only the sender can start this. */
+    fun askLoudlyAgain() {
+        val own = incident ?: return
+        own.round = (own.round + 1).coerceAtMost(SosOfferFrame.MAX_ROUND)
+        own.roundAtMs = s.now
+        own.askingSinceMs = s.now
+        own.asked.clear()
+        own.retryAt.clear()
+        publish()
+    }
+
+    /** Only the person who sent an SOS can end it. Nothing of it stays behind for the next one. */
+    fun end() {
+        val own = incident ?: return
+        val signature = Primitives.ed25519Sign(own.seed, Domains.SOS_CANCEL, SosCancelFrame.signedBytes(own.id))
+        remember(own.hex, signature)
+        incident = null
+        save(own, endedWallMs = s.clock.wallMs(), cancelSignature = signature)
+        own.seed.fill(0)
+        s.radio.sessions().forEach { s.post(it.peerSessionKey, SosCancelFrame(own.id, signature)) }
+        publish()
+        s.events.tryEmit(SosEvent.Ended(own.hex))
+        s.metrics.record("sos_end", emptyMap())
+    }
+
+    fun helperIsHere() {
+        val own = incident ?: return
+        val promise = own.promise ?: return
+        promise.arrived()
+        s.post(own.helperKey, SosSimpleFrame(FrameType.SOS_ARRIVED, own.id))
+        save(own)
+        publish()
+    }
+
+    fun codesMatch() {
+        val own = incident?.takeIf { it.helperKey != null } ?: return
+        own.trust = SosTrustState.NEARBY_DEVICE_VERIFIED
+        helperIsHere()
+    }
+
+    fun sendChat(text: String, language: String): Boolean {
+        val own = incident?.takeIf { it.helperKey != null } ?: return false
+        val line = SosChatLine(true, language, text, s.clock.wallMs(), own.chatSequence++)
+        own.chat += line
+        s.store.addLine(own.hex, line)
+        s.post(own.helperKey, chatFrame(own, line))
+        publish()
+        return true
+    }
+
+    /** Short IDs to connect to, and the helper whose connection matters most. */
+    fun wants(): Set<String> {
+        val own = incident ?: return emptySet()
+        val linked = s.radio.sessions().map { it.peerShortIdHex }.toSet()
+        val targets = own.asked.filter { !it.value.confirmed }.keys + listOfNotNull(own.helperShortId)
+        return targets - linked
+    }
+
+    fun keeps(): Set<String> = setOfNotNull(incident?.helperShortId)
+
+    // ------------------------------------------------------------------ time
+
+    fun tick() {
+        val own = incident ?: return
+        val now = s.now
+        when (own.promise?.stateAt(now)) {
+            HelperPromise.State.COMING, HelperPromise.State.ARRIVED -> return publish()
+            HelperPromise.State.RELEASED -> release(own)
+            HelperPromise.State.OUT_OF_CONTACT, null -> Unit
+        }
+        if (now - own.askingSinceMs < s.plan.sosAskingMs) ask(own, now)
+        publish()
+    }
+
+    private fun ask(own: Incident, now: Long) {
+        own.asked.entries.filter { !it.value.confirmed && now - it.value.sinceMs >= s.plan.askReachMs }.map { it.key }.forEach {
+            // It never got there, so this phone has not been asked and its place goes to another.
+            own.asked.remove(it)
+            own.retryAt[it] = now + s.plan.askRetryMs
+        }
+        val sessions = s.radio.sessions()
+        val heard = s.radio.nearby()
+        val candidates = heard.map { AskCandidate(it.shortIdHex, it.receiving, it.sosOpen, it.signalDbm) } +
+            sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
+                .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null) }
+        val declinedIds = sessions.filter { it.peerSessionKey in own.declined }.map { it.peerShortIdHex }
+        val skip = own.asked.keys + declinedIds + own.retryAt.filterValues { it > now }.keys + listOfNotNull(own.helperShortId)
+        val normalAsked = own.asked.values.count { it.receiving == SosReceiving.NORMAL }
+        schedule.next(now - own.roundAtMs, candidates, skip, normalAsked).forEach { own.asked[it.key] = Asked(it.receiving, now) }
+        own.asked.forEach { (shortId, asked) ->
+            if (asked.sessionKey == null) sessions.firstOrNull { it.peerShortIdHex == shortId }?.let { offer(own, asked, it) }
+        }
+    }
+
+    private fun offer(own: Incident, asked: Asked, session: SessionHandle) {
+        val signature = Primitives.ed25519Sign(
+            own.seed, Domains.SOS_OFFER,
+            SosOfferFrame.signedBytes(own.id, own.round, own.words.language, own.publicKey, session.handshakeHash),
+        )
+        val age = (s.now - own.startedAtMs).coerceIn(0, SosOfferFrame.MAX_AGE_MS)
+        val offer = SosOfferFrame(own.id, own.round, own.words.language, age, own.publicKey, signature)
+        if (s.post(session.peerSessionKey, offer, wordsFrame(own), SosStateFrame(own.id, help(own)))) {
+            asked.sessionKey = session.peerSessionKey
+            own.askedSessions += session.peerSessionKey
+            s.metrics.record("sos_offer_tx", mapOf("link" to session.linkId))
+        }
+    }
+
+    // -------------------------------------------------------------- the helper
+
+    private fun take(own: Incident, handle: SessionHandle, secret: ByteArray) {
+        val key = handle.peerSessionKey
+        val again = own.helperKey == key
+        own.helperKey = key
+        own.helperShortId = handle.peerShortIdHex
+        own.helperSecret = secret
+        if (!again) {
+            own.promise = HelperPromise(s.plan, s.now)
+            own.trust = SosTrustState.ENCRYPTED_UNVERIFIED
+            own.code = null
+            // A new helper gets the conversation from here on, not what was said to someone else.
+            own.chatFrom.getOrPut(key) { own.chatSequence }
+            s.events.tryEmit(SosEvent.HelperAccepted(own.hex))
+        }
+        save(own)
+        confirm(own, handle)
+    }
+
+    /** The same helper on a new connection, after one of the two phones restarted. */
+    private fun resume(own: Incident, handle: SessionHandle, frame: SosResumeFrame) {
+        val secret = own.helperSecret ?: return
+        if (own.promise == null || !MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(true, own.id, secret, handle.handshakeHash))) return
+        val old = own.helperKey ?: return
+        val key = handle.peerSessionKey
+        own.helperKey = key
+        own.helperShortId = handle.peerShortIdHex
+        own.askedSessions += key
+        own.chatFrom[key] = own.chatFrom[old] ?: 0
+        own.expected[key] = own.expected[old] ?: own.chat.filter { !it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
+        own.promise?.linkBack(s.now)
+        s.post(key, SosResumeFrame(own.id, SosResumeFrame.proof(false, own.id, secret, handle.handshakeHash)))
+        confirm(own, handle)
+    }
+
+    private fun confirm(own: Incident, handle: SessionHandle) {
+        s.post(handle.peerSessionKey, SosSimpleFrame(FrameType.SOS_CONFIRM, own.id), SosSyncFrame(own.id, own.expected[handle.peerSessionKey] ?: 0))
+        if (own.promise?.stateAt(s.now) == HelperPromise.State.ARRIVED) s.post(handle.peerSessionKey, SosSimpleFrame(FrameType.SOS_ARRIVED, own.id))
+        startCode(own, handle)
+    }
+
+    private fun release(own: Incident) {
+        val key = own.helperKey
+        own.helperKey = null
+        own.helperShortId = null
+        own.helperSecret = null
+        own.promise = null
+        own.trust = null
+        own.code = null
+        own.askingSinceMs = s.now
+        s.post(key, SosStateFrame(own.id, HelpState.NOBODY))
+        s.events.tryEmit(SosEvent.HelperGone(own.hex))
+        s.metrics.record("sos_helper_released", emptyMap())
+    }
+
+    private fun startCode(own: Incident, handle: SessionHandle) {
+        if (own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED || own.codeRuns >= s.plan.maxCodeRunsPerSos) return
+        own.codeRuns++
+        val exchange = CodeExchange.forAsker(handle.handshakeHash, own.id)
+        own.code = exchange
+        s.post(handle.peerSessionKey, SosCodeFrame(own.id, SosCodeFrame.Step.COMMIT, exchange.commit()))
+    }
+
+    // ------------------------------------------------------------------ radio
+
+    /** True when the frame was about this phone's own SOS, open or ended. */
+    fun onFrame(handle: SessionHandle, id: ByteArray, frame: ProtocolFrame): Boolean {
+        val hex = id.toHex()
+        val key = handle.peerSessionKey
+        val own = incident?.takeIf { it.hex == hex }
+        if (own == null) {
+            val proof = ended[hex] ?: return false
+            if (frame !is SosCancelFrame) s.post(key, SosCancelFrame(id, proof))
+            return true
+        }
+        if (frame is SosResumeFrame) resume(own, handle, frame)
+        if (key !in own.askedSessions) return true
+        val fromHelper = own.helperKey == key
+        when (frame) {
+            is SosAcceptFrame -> {
+                confirmReceived(own, key)
+                own.declined -= key
+                // The first accept wins. If that helper is out of contact, whoever accepts now takes over.
+                val free = own.helperKey == null || own.promise?.stateAt(s.now) == HelperPromise.State.OUT_OF_CONTACT
+                if (free || fromHelper) take(own, handle, frame.resumeSecret) else s.post(key, SosStateFrame(own.id, help(own)))
+                s.metrics.record("sos_accept_rx", mapOf("taken" to (own.helperKey == key)))
+            }
+            is SosSimpleFrame -> when (frame.type) {
+                FrameType.SOS_DECLINE -> own.declined += key
+                FrameType.SOS_GOING -> if (fromHelper) own.promise?.renewed(s.now)
+                // A helper who leaves only releases themselves.
+                FrameType.SOS_END -> if (fromHelper) {
+                    own.declined += key
+                    release(own)
+                }
+                else -> Unit
+            }
+            is SosSyncFrame -> {
+                confirmReceived(own, key)
+                if (fromHelper) {
+                    val from = maxOf(frame.nextSequence, own.chatFrom[key] ?: own.chatSequence)
+                    own.chat.filter { it.fromMe && it.sequence >= from }.forEach { s.post(key, chatFrame(own, it)) }
+                }
+            }
+            is SosChatFrame -> if (fromHelper && frame.sequence >= (own.expected[key] ?: 0) && chatLimiter.tryAcquire(hex, s.now)) {
+                own.expected[key] = frame.sequence + 1
+                val line = SosChatLine(false, frame.language, frame.text, s.clock.wallMs(), frame.sequence)
+                own.chat += line
+                s.store.addLine(hex, line)
+                s.events.tryEmit(SosEvent.ChatLine(hex, line))
+            }
+            is SosCodeFrame -> if (fromHelper && frame.step == SosCodeFrame.Step.NONCE) {
+                own.code?.onNonce(frame.value)?.let { s.post(key, SosCodeFrame(own.id, SosCodeFrame.Step.REVEAL, it)) }
+            }
+            else -> Unit
+        }
+        publish()
+        return true
+    }
+
+    private fun confirmReceived(own: Incident, key: String) {
+        own.asked.values.filter { it.sessionKey == key }.forEach { it.confirmed = true }
+    }
+
+    fun onSessionOpened(handle: SessionHandle) {
+        val own = incident ?: return
+        val key = handle.peerSessionKey
+        if (own.helperKey == key) {
+            own.helperShortId = handle.peerShortIdHex
+            own.promise?.linkBack(s.now)
+            confirm(own, handle)
+        } else if (key in own.askedSessions) {
+            s.post(key, wordsFrame(own), SosStateFrame(own.id, help(own)))
+            // It may now be known by a new short ID. It has still been asked.
+            own.asked.getOrPut(handle.peerShortIdHex) { Asked(handle.capabilities.receiving, s.now) }.also { it.sessionKey = key; it.confirmed = true }
+        }
+        tick()
+    }
+
+    fun onSessionClosed(handle: SessionHandle) {
+        val own = incident ?: return
+        val key = handle.peerSessionKey
+        // Not confirmed means it may never have arrived, so it is sent again on the next connection.
+        own.asked.values.filter { it.sessionKey == key && !it.confirmed }.forEach { it.sessionKey = null }
+        if (own.helperKey == key) {
+            // They may still be walking here. Others are asked only if they stay away.
+            own.promise?.linkLost(s.now)
+            own.code = null
+        }
+        publish()
+    }
+
+    // ------------------------------------------------------------------ state
+
+    private fun help(own: Incident): HelpState = when (own.promise?.stateAt(s.now)) {
+        null, HelperPromise.State.RELEASED -> HelpState.NOBODY
+        HelperPromise.State.COMING -> HelpState.COMING
+        HelperPromise.State.OUT_OF_CONTACT -> HelpState.OUT_OF_CONTACT
+        HelperPromise.State.ARRIVED -> HelpState.HERE
+    }
+
+    private fun publish() {
+        val own = incident
+        if (own == null) {
+            state.value = null
+            signal.value = SosSignal.NONE
+            return
+        }
+        val help = help(own)
+        if (help != own.toldHelp) {
+            own.toldHelp = help
+            // Everyone else sees "Someone is coming", or that the place is free again.
+            own.askedSessions.filter { it != own.helperKey }.forEach { s.post(it, SosStateFrame(own.id, help)) }
+            save(own)
+        }
+        signal.value = SosSignal(true, help, own.startedAtMs)
+        state.value = OutgoingSosState(
+            sosIdHex = own.hex,
+            words = own.words,
+            startedAtMs = own.startedAtMs,
+            help = help,
+            helper = own.promise?.stateAt(s.now),
+            askedCount = own.asked.values.count { it.confirmed },
+            declinedCount = own.declined.size,
+            quiet = help == HelpState.NOBODY && s.now - own.askingSinceMs >= s.plan.sosAskingMs,
+            trust = own.trust,
+            shortAuthString = own.code?.code,
+            chat = own.chat.toList(),
+        )
+    }
+
+    private fun wordsFrame(own: Incident) = SosWordsFrame(own.id, own.words.sequence, own.words.language, own.words.category, own.words.text)
+    private fun chatFrame(own: Incident, line: SosChatLine) = SosChatFrame(own.id, line.sequence, line.language, line.text)
+
+    private fun remember(hex: String, proof: ByteArray) {
+        ended[hex] = proof
+        while (ended.size > MAX_ENDED) ended.remove(ended.keys.first())
+    }
+
+    private fun save(own: Incident, endedWallMs: Long? = null, cancelSignature: ByteArray? = null) = s.store.save(
+        SavedSos(
+            sosIdHex = own.hex, mine = true, publicKey = own.publicKey,
+            signingSeed = if (endedWallMs == null) own.seed else null,
+            cancelSignature = cancelSignature, personKey = null, words = own.words,
+            startedWallMs = own.startedWallMs, endedWallMs = endedWallMs,
+            phase = help(own).name, arrived = help(own) == HelpState.HERE,
+            verified = own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED,
+            resumeSecret = if (endedWallMs == null) own.helperSecret else null, lines = own.chat,
+        ),
+    )
+
+    private companion object {
+        const val MAX_ENDED = 200
+        /** Stands in for a helper whose connection did not survive a restart. Never a real key. */
+        const val GONE = "gone"
+    }
+}

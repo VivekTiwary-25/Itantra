@@ -15,6 +15,7 @@ import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.protocol.cbor.asMap
 import com.chmod777.itantra.protocol.cbor.cborMap
 import com.chmod777.itantra.protocol.cbor.int
+import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
 import com.chmod777.itantra.transport.PeerLink
@@ -31,12 +32,25 @@ import kotlinx.coroutines.withTimeout
 data class PeerCapabilities(val protocolMajor: Int, val flags: Int) {
     val relaysBundles: Boolean get() = flags and FLAG_DTN_RELAY != 0
     val availableToHelp: Boolean get() = flags and FLAG_SOS_RESPONDER != 0
+    val receiving: SosReceiving
+        get() = when {
+            !availableToHelp -> SosReceiving.OFF
+            flags and FLAG_FIRST_RESPONDER != 0 -> SosReceiving.FIRST_RESPONDER
+            else -> SosReceiving.NORMAL
+        }
 
     fun encode(): ByteArray = CborCodec.encode(cborMap { put(1, protocolMajor); put(2, flags) })
 
     companion object {
         const val FLAG_DTN_RELAY = 0x01
         const val FLAG_SOS_RESPONDER = 0x02
+        const val FLAG_FIRST_RESPONDER = 0x04
+
+        fun flagsFor(receiving: SosReceiving): Int = when (receiving) {
+            SosReceiving.OFF -> 0
+            SosReceiving.NORMAL -> FLAG_SOS_RESPONDER
+            SosReceiving.FIRST_RESPONDER -> FLAG_SOS_RESPONDER or FLAG_FIRST_RESPONDER
+        }
 
         @Throws(MalformedInputException::class)
         fun decode(bytes: ByteArray): PeerCapabilities {

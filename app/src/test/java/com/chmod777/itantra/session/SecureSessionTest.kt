@@ -20,7 +20,7 @@ import org.junit.Test
 
 class SecureSessionTest {
     private val config = ProtocolConfig.DEFAULT.copy(noiseHandshakeTimeoutMs = 2_000)
-    private val caps = PeerCapabilities(1, PeerCapabilities.FLAG_DTN_RELAY)
+    private val caps = PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY)
     private val clock = { System.nanoTime() }
 
     private fun links() = InMemoryPeerLink.pair(ByteArray(8) { 1 }, ByteArray(8) { 2 }, config, attPayloadBytes = 20)

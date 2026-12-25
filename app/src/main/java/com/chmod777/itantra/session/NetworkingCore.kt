@@ -74,10 +74,10 @@ class NetworkingCore(
     private val clock: DtnClock,
     private val metrics: MetricsSink,
     private val features: List<SessionFeature>,
+    /** This phone's key towards its neighbours. It says nothing about who the user is. */
+    private val staticKey: NoiseStaticKey,
     capabilities: PeerCapabilities,
 ) {
-    /** Fresh per Emergency-mode session (audit #6). Replaced only by constructing a new core. */
-    private val staticKey = NoiseStaticKey.generate()
     @Volatile var localCapabilities: PeerCapabilities = capabilities
     private val handshakeLimiter = SlidingWindowLimiter(60_000, config.noiseHandshakesPerPeerPerMinute)
     private val encounters = ConcurrentHashMap<String, Pair<SessionHandle, DtnEncounter>>()

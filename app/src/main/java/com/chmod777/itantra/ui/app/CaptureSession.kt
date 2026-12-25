@@ -10,6 +10,7 @@ import com.chmod777.itantra.LATENCY_TAG
 import com.chmod777.itantra.PcmRecorder
 import com.chmod777.itantra.WAV_HEADER_SIZE
 import com.chmod777.itantra.network.ItantraNetwork
+import com.chmod777.itantra.service.AlertCenter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,6 +67,22 @@ internal object CaptureSession {
     val speech: SpeechEngine get() = requireNotNull(speechOrNull) { "CaptureSession.attach not called" }
     val recorder: PcmRecorder get() = requireNotNull(recorderOrNull) { "CaptureSession.attach not called" }
     val recordingFile: File get() = requireNotNull(fileOrNull) { "CaptureSession.attach not called" }
+
+    /** Since when the microphone is open, or null. Other sounds wait, because it would record them. */
+    @Volatile var dictatingSinceMs: Long? = null
+        private set
+
+    fun startRecording() {
+        dictatingSinceMs = SystemClock.elapsedRealtime()
+        AlertCenter.onDictationChanged()
+        recorder.start()
+    }
+
+    fun stopRecording() {
+        recorder.stop()
+        dictatingSinceMs = null
+        AlertCenter.onDictationChanged()
+    }
 
     var isTranscribing by mutableStateOf(false)
         private set

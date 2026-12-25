@@ -183,12 +183,12 @@ class FragmentationTest {
 
     @Test
     fun advertisementIsExactlyTenBytesAndStrict() {
-        val payload = AdvertisementPayload(1, AdvertisementPayload.FLAG_SOS_ACTIVE, ByteArray(8) { it.toByte() })
+        val payload = AdvertisementPayload(1, ByteArray(8) { it.toByte() })
         val encoded = payload.encode()
         assertEquals(10, encoded.size)
         assertEquals(payload, AdvertisementPayload.parse(encoded))
         assertTrue(AdvertisementPayload.parse(encoded)!!.sosActive)
         assertNull(AdvertisementPayload.parse(encoded.copyOf(9)))
-        assertNull(AdvertisementPayload.parse(byteArrayOf(2) + encoded.copyOfRange(1, 10)))
+        assertNull(AdvertisementPayload.parse(byteArrayOf(1) + encoded.copyOfRange(1, 10)))
     }
 }

@@ -12,9 +12,11 @@ import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.metrics.ProbeService
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.rules.HelpState
+import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.sos.IncomingSos
-import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosManager
+import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.sos.SosTrustState
 import com.chmod777.itantra.testing.InMemoryDtnStore
 import com.chmod777.itantra.testing.InMemoryPeerLink
@@ -50,7 +52,7 @@ class ThreeNodeIntegrationTest {
         override fun monotonicNs() = System.nanoTime()
     }
 
-    inner class Node(val name: String, val shortId: ByteArray, helpers: () -> List<String> = { emptyList() }) {
+    inner class Node(val name: String, val shortId: ByteArray, receiving: SosReceiving = SosReceiving.OFF) {
         val identity = LocalIdentity.generate(name)
         val contacts = InMemoryTrustedContactStore()
         val store = InMemoryDtnStore()
@@ -58,10 +60,14 @@ class ThreeNodeIntegrationTest {
         val delivered: MutableList<String> = Collections.synchronizedList(mutableListOf())
         lateinit var core: NetworkingCore
         val probes = ProbeService(clock, MetricsSink.NONE, config) { core.sessionHandles() }
-        val sos = SosManager(scope, clock, config, MetricsSink.NONE, { core.sessionHandles() }, { listOf(-50, -52, -49) }, helpers, {})
+        val sos = SosManager(
+            scope, clock, config, MetricsSink.NONE,
+            object : SosRadio by SosRadio.Silent { override fun sessions() = core.sessionHandles() },
+        ).also { it.receiving = receiving }
 
         init {
-            core = NetworkingCore(scope, dtn, config, clock, MetricsSink.NONE, listOf(probes, sos), PeerCapabilities(1, PeerCapabilities.FLAG_DTN_RELAY))
+            core = NetworkingCore(scope, dtn, config, clock, MetricsSink.NONE, listOf(probes, sos), com.chmod777.itantra.crypto.NoiseStaticKey.generate(),
+                PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(receiving)))
             core.start()
             scope.launch { dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect { delivered += it.message.text } }
         }
@@ -129,11 +135,8 @@ class ThreeNodeIntegrationTest {
 
     @Test
     fun directSosEstablishesEncryptedUnverifiedSessionWithMatchingSas() = runBlocking<Unit> {
-        val responderShortId = ByteArray(8) { 2 }
-        val requester = Node("requester", ByteArray(8) { 1 }, helpers = { listOf(responderShortId.toHex()) })
-        val responder = Node("responder", responderShortId)
-        responder.sos.availableToHelp = true
-        responder.core.localCapabilities = PeerCapabilities(1, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.FLAG_SOS_RESPONDER)
+        val requester = Node("requester", ByteArray(8) { 1 })
+        val responder = Node("responder", ByteArray(8) { 2 }, SosReceiving.NORMAL)
         connect(requester, responder)
         waitFor("session up") { requester.core.sessions.value.size == 1 && responder.core.sessions.value.size == 1 }
 
@@ -141,10 +144,11 @@ class ThreeNodeIntegrationTest {
         waitFor("offer arrives") { responder.sos.incomingOffers.value.any { it.phase == IncomingSos.Phase.OFFERED } }
         val offer = responder.sos.incomingOffers.value.single()
         assertEquals(SosTrustState.ENCRYPTED_UNVERIFIED, offer.trust)
-        assertEquals("kn", offer.language)
+        waitFor("words arrive") { responder.sos.incomingOffers.value.single().words.category == SosCategory.MEDICAL }
+        assertEquals("kn", responder.sos.incomingOffers.value.single().words.language)
 
         responder.sos.accept(offer.sosIdHex)
-        waitFor("requester connected") { requester.sos.outgoing.value?.phase == OutgoingSosState.Phase.CONNECTED }
+        waitFor("requester connected") { requester.sos.outgoing.value?.help == HelpState.COMING }
         waitFor("responder active") { responder.sos.incomingOffers.value.single().phase == IncomingSos.Phase.ACTIVE }
         // The code takes a short exchange of its own after connecting.
         waitFor("codes on both phones") {
@@ -163,18 +167,15 @@ class ThreeNodeIntegrationTest {
 
     @Test
     fun declinedSosKeepsSearching() = runBlocking<Unit> {
-        val responderShortId = ByteArray(8) { 2 }
-        val requester = Node("requester", ByteArray(8) { 1 }, helpers = { listOf(responderShortId.toHex()) })
-        val responder = Node("responder", responderShortId)
-        responder.sos.availableToHelp = true
-        responder.core.localCapabilities = PeerCapabilities(1, PeerCapabilities.FLAG_SOS_RESPONDER)
+        val requester = Node("requester", ByteArray(8) { 1 })
+        val responder = Node("responder", ByteArray(8) { 2 }, SosReceiving.NORMAL)
         connect(requester, responder)
         waitFor("session up") { requester.core.sessions.value.size == 1 }
         requester.sos.startSos(SosCategory.TRAPPED, "en")
         waitFor("offer") { responder.sos.incomingOffers.value.isNotEmpty() }
         responder.sos.decline(responder.sos.incomingOffers.value.single().sosIdHex)
         waitFor("decline recorded") { requester.sos.outgoing.value?.declinedCount == 1 }
-        assertEquals(OutgoingSosState.Phase.SEARCHING, requester.sos.outgoing.value!!.phase)
+        assertEquals(HelpState.NOBODY, requester.sos.outgoing.value!!.help)
         requester.sos.cancelSos()
     }
 }

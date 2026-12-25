@@ -1,5 +1,11 @@
 package com.chmod777.itantra
 
+import android.content.Intent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.NetworkingRuntime
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,8 +26,12 @@ import com.chmod777.itantra.ui.app.ItantraTheme
  * (ui/app/AppState.kt); this class only opens the engine and hands over to Compose.
  */
 class MainActivity : ComponentActivity() {
+    /** Where a tapped notification wants to go, until the screens have gone there. */
+    private var opening by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) opening = intent.getStringExtra(AlertCenter.EXTRA_OPEN)
         // Opens the networking store and identity before any screen reads them.
         ItantraNetwork.init(this)
         enableEdgeToEdge()
@@ -31,10 +41,27 @@ class MainActivity : ComponentActivity() {
             // keyboard open that left the composer no room for the message being written.
             ItantraTheme {
                 Box(Modifier.fillMaxSize().background(Ink.night)) {
-                    ITantraApp()
+                    ITantraApp(opening = opening, onOpened = { opening = null })
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        opening = intent.getStringExtra(AlertCenter.EXTRA_OPEN)
+    }
+
+    override fun onStop() {
+        NetworkingRuntime.appOpen = false
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NetworkingRuntime.appOpen = true
+        // A permission or a switch may have changed while the app was in the background.
+        ItantraNetwork.refresh()
     }
 }
 

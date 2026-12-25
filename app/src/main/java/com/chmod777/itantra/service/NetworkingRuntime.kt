@@ -1,9 +1,16 @@
 package com.chmod777.itantra.service
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.chmod777.itantra.crypto.NoiseStaticKey
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.DtnClock
@@ -15,10 +22,15 @@ import com.chmod777.itantra.metrics.BenchmarkRunner
 import com.chmod777.itantra.metrics.JsonlMetricsRecorder
 import com.chmod777.itantra.metrics.ProbeService
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.RadioAction
+import com.chmod777.itantra.rules.RadioPlan
+import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.NetworkingCore
 import com.chmod777.itantra.session.PeerCapabilities
-import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosManager
+import com.chmod777.itantra.sos.SosRadio
+import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.ble.BleLinkManager
 import com.chmod777.itantra.transport.rfcomm.RfcommLinkConnector
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -30,8 +42,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /** Android clocks (spec §30, audit #8). */
@@ -42,28 +58,22 @@ class AndroidDtnClock(private val context: Context) : DtnClock {
     override fun monotonicNs() = SystemClock.elapsedRealtimeNanos()
 }
 
-sealed interface EmergencyState {
-    data object Off : EmergencyState
-    data object Starting : EmergencyState
-    data object On : EmergencyState
-    data class Error(val message: String) : EmergencyState
-}
-
 /**
- * One Emergency-mode session: fresh Noise static key and advertised ID, BLE +
- * optional RFCOMM links, the hop-secure core, SOS and probes. Discarded on stop.
+ * One stretch of Bluetooth being on: links and the hop-secure core on top of them. Thrown away when
+ * Bluetooth goes off. Messages, contacts and SOS belong to [NetworkingRuntime] and carry on.
  */
-class EmergencySession(
+class RadioSession(
     context: Context,
     parentScope: CoroutineScope,
     val config: ProtocolConfig,
     clock: DtnClock,
     metrics: JsonlMetricsRecorder,
-    dtn: DtnNode,
-    availableToHelp: Boolean,
+    private val dtn: DtnNode,
+    private val sos: SosManager,
+    staticKey: NoiseStaticKey,
 ) {
-    // Radio-facing background work (inventory rounds, SOS waves) must never take the whole
-    // app down: a send on a dying link crashed the process in the two-phone test.
+    // Radio-facing background work must never take the whole app down: a send on a dying link
+    // crashed the process in the two-phone test.
     val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) +
             CoroutineExceptionHandler { _, e -> metrics.record("uncaught_coroutine_exception", mapOf("type" to e.javaClass.simpleName, "cause" to e.message)) },
@@ -73,57 +83,49 @@ class EmergencySession(
     val probes = ProbeService(clock, metrics, config) { core.sessionHandles() }
     val ble = BleLinkManager(context, scope, config, clock, metrics) { link -> core.attach(link) }
     val rfcomm = RfcommLinkConnector(context, scope, config, metrics) { link -> core.attach(link) }
-    val sos = SosManager(
-        scope, clock, config, metrics,
-        sessions = { core.sessionHandles() },
-        rssiSamples = ble::rssiSamples,
-        helpersInRange = ble::helpersInRange,
-        prioritizeConnections = ble::prioritize,
-    ).also { it.availableToHelp = availableToHelp }
     val benchmark = BenchmarkRunner(probes, metrics.file.parentFile!!, metrics.deviceLabel, metrics.runId)
 
     init {
-        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos), capabilities(availableToHelp))
+        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos), staticKey, capabilities())
     }
 
     suspend fun start() {
         core.start()
+        tellNearbyPhones()
         ble.start()
         rfcomm.listen()
-        // Advertise SOS_ACTIVE while an incident is live.
+        scope.launch { sos.signal.collect { tellNearbyPhones() } }
         scope.launch {
-            sos.outgoing.collect { state ->
-                val active = state != null && state.phase != OutgoingSosState.Phase.ENDED
-                ble.setFlags(sosActive = active, availableToHelp = sos.availableToHelp)
+            // Listening costs the most battery, so it is only brisk while there is something to hand over.
+            while (isActive) {
+                ble.busy = NetworkingRuntime.appOpen || dtn.storedBundles().isNotEmpty()
+                delay(BUSY_CHECK_MS)
             }
         }
+        scope.launch { sos.incomingOffers.map { sos.helpingSomeone }.distinctUntilChanged().collect { tellNearbyPhones() } }
     }
 
-    fun setAvailableToHelp(available: Boolean) {
-        sos.availableToHelp = available
-        core.localCapabilities = capabilities(available)
-        val active = sos.outgoing.value?.let { it.phase != OutgoingSosState.Phase.ENDED } ?: false
-        ble.setFlags(sosActive = active, availableToHelp = available)
+    /** After a change of the user's own choice, or of their own SOS. */
+    fun tellNearbyPhones() {
+        core.localCapabilities = capabilities()
+        ble.setSignal(sos.signal.value, sos.receiving, sos.helpingSomeone)
     }
 
     fun stop() {
-        sos.cancelSos()
         core.stop()
         ble.stop()
         rfcomm.stop()
         scope.cancel()
     }
 
-    private fun capabilities(available: Boolean) = PeerCapabilities(
-        config.protocolMajor,
-        PeerCapabilities.FLAG_DTN_RELAY or (if (available) PeerCapabilities.FLAG_SOS_RESPONDER else 0),
-    )
+    private companion object { const val BUSY_CHECK_MS = 5_000L }
+
+    private fun capabilities() = PeerCapabilities(config.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(sos.receiving))
 }
 
 /**
- * Process-scoped networking state. The DTN store, identity and contacts live for
- * the whole process so messages can be queued while Emergency mode is off; radio
- * work only happens inside an [EmergencySession] owned by [EmergencyModeService].
+ * Everything that lives as long as the app does: identity, contacts, messages, SOS, and the one
+ * place that decides whether Bluetooth work should be running.
  */
 object NetworkingRuntime {
     val config: ProtocolConfig = ProtocolConfig.DEFAULT
@@ -151,14 +153,25 @@ object NetworkingRuntime {
     private val mutableIdentity = MutableStateFlow<LocalIdentity?>(null)
     val identity: StateFlow<LocalIdentity?> = mutableIdentity
 
-    private val mutableState = MutableStateFlow<EmergencyState>(EmergencyState.Off)
-    val emergencyState: StateFlow<EmergencyState> = mutableState
+    private val mutableStatus = MutableStateFlow(RadioStatus.OFF_BY_USER)
+    /** Why the radio is, or is not, running. */
+    val radioStatus: StateFlow<RadioStatus> = mutableStatus
 
-    private val mutableSession = MutableStateFlow<EmergencySession?>(null)
-    val session: StateFlow<EmergencySession?> = mutableSession
+    private val mutableSession = MutableStateFlow<RadioSession?>(null)
+    val session: StateFlow<RadioSession?> = mutableSession
 
-    private val mutableAvailableToHelp = MutableStateFlow(false)
-    val availableToHelp: StateFlow<Boolean> = mutableAvailableToHelp
+    private val mutableReceiving = MutableStateFlow(SosReceiving.NORMAL)
+    val receiving: StateFlow<SosReceiving> = mutableReceiving
+
+    lateinit var sos: SosManager
+        private set
+    private lateinit var app: Context
+    private val radioLock = Mutex()
+    /** Fresh every time the radio starts, except during an SOS, so that both sides find each other again. */
+    private var staticKey = NoiseStaticKey.generate()
+
+    /** Someone is looking at the app. */
+    @Volatile var appOpen = false
 
     private var sweepJob: Job? = null
     private lateinit var prefs: android.content.SharedPreferences
@@ -166,10 +179,10 @@ object NetworkingRuntime {
     @Synchronized
     fun init(context: Context) {
         if (initialized) return
-        val app = context.applicationContext
+        app = context.applicationContext
         clock = AndroidDtnClock(app)
         prefs = app.getSharedPreferences("itantra_networking", Context.MODE_PRIVATE)
-        mutableAvailableToHelp.value = prefs.getBoolean(KEY_AVAILABLE, false)
+        mutableReceiving.value = SosReceiving.entries.firstOrNull { it.name == prefs.getString(KEY_RECEIVING, null) } ?: SosReceiving.NORMAL
         keyManager = KeyManager(app)
         val loaded = keyManager.loadOrCreate(defaultDisplayName = "iTantra user")
         mutableIdentity.value = loaded
@@ -179,7 +192,16 @@ object NetworkingRuntime {
         val runId = "${System.currentTimeMillis()}-${Primitives.randomBytes(2).toHex()}"
         metrics = JsonlMetricsRecorder(benchDirectory, deviceLabel(), runId, clock)
         metrics.record("runtime_init", mapOf("sdk" to Build.VERSION.SDK_INT, "key_protection" to keyManager.wrappingKeySecurity))
+        sos = SosManager(scope, clock, config, metrics, radio, database).also { it.receiving = receiving.value }
         initialized = true
+        ContextCompat.registerReceiver(
+            app,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = refreshRadio()
+            },
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED, // Sent by the Bluetooth app, which is not "the system" on every phone.
+        )
         // Startup sweep re-bases bundle ages onto the current boot before anything routes (audit #8).
         sweepJob = scope.launch {
             while (isActive) {
@@ -194,45 +216,79 @@ object NetworkingRuntime {
         mutableIdentity.value = keyManager.rename(current, displayName)
     }
 
-    fun setAvailableToHelp(available: Boolean) {
-        mutableAvailableToHelp.value = available
-        prefs.edit().putBoolean(KEY_AVAILABLE, available).apply()
-        mutableSession.value?.setAvailableToHelp(available)
+    fun setReceiving(choice: SosReceiving) {
+        mutableReceiving.value = choice
+        prefs.edit().putString(KEY_RECEIVING, choice.name).apply()
+        sos.receiving = choice
+        mutableSession.value?.tellNearbyPhones()
     }
 
-    internal fun wasEmergencyEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+    /** The one off switch. */
+    fun setWanted(on: Boolean) {
+        prefs.edit().putBoolean(KEY_WANTED, on).apply()
+        refreshRadio()
+    }
 
-    /** Called only by [EmergencyModeService] after it is in the foreground. */
-    internal suspend fun startEmergency(context: Context) {
-        if (mutableSession.value != null) return
-        mutableState.value = EmergencyState.Starting
-        prefs.edit().putBoolean(KEY_ENABLED, true).apply()
-        val session = EmergencySession(context.applicationContext, scope, config, clock, metrics, dtn, availableToHelp.value)
-        mutableSession.value = session
-        try {
-            session.start()
-            mutableState.value = EmergencyState.On
-            metrics.record("emergency_on", emptyMap())
-        } catch (e: Exception) {
-            mutableState.value = EmergencyState.Error("Could not start: ${e.message}")
-            stopEmergency(userRequested = false)
+    /** Works out afresh whether the radio should run. Call it after anything that may have changed that. */
+    fun refreshRadio(startService: Boolean = true) {
+        if (!initialized) return
+        val status = currentStatus()
+        val before = mutableStatus.value
+        mutableStatus.value = status
+        if (status != before) metrics.record("radio_status", mapOf("status" to status.name))
+        if (startService && RadioPlan.serviceNeeded(status)) {
+            // Android refuses this from the background in a few cases. The radio still runs while the app lives.
+            runCatching { MeshService.start(app) }.onFailure { metrics.record("service_refused", mapOf("cause" to it.javaClass.simpleName)) }
+        }
+        scope.launch { applyRadio() }
+    }
+
+    private fun currentStatus() = RadioPlan.status(
+        wanted = prefs.getBoolean(KEY_WANTED, true),
+        permitted = BluetoothPermissions.areGranted(app),
+        bluetoothOn = app.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true,
+    )
+
+    private suspend fun applyRadio() = radioLock.withLock {
+        // Asked again in here: several changes can arrive while an earlier one is still being carried out.
+        when (RadioPlan.action(currentStatus(), running = mutableSession.value != null)) {
+            RadioAction.NONE -> Unit
+            RadioAction.STOP -> stopSession()
+            RadioAction.START -> {
+                if (sos.outgoing.value == null && !sos.helpingSomeone) staticKey = NoiseStaticKey.generate()
+                val session = RadioSession(app, scope, config, clock, metrics, dtn, sos, staticKey)
+                mutableSession.value = session
+                try {
+                    session.start()
+                    metrics.record("radio_on", emptyMap())
+                } catch (e: Exception) {
+                    metrics.record("radio_start_failed", mapOf("cause" to e.message))
+                    stopSession()
+                    scope.launch {
+                        delay(RETRY_MS)
+                        refreshRadio()
+                    }
+                }
+            }
         }
     }
 
-    internal fun stopEmergency(userRequested: Boolean) {
-        if (userRequested) prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+    private fun stopSession() {
         mutableSession.value?.stop()
         mutableSession.value = null
-        if (mutableState.value !is EmergencyState.Error) mutableState.value = EmergencyState.Off
-        metrics.record("emergency_off", mapOf("user" to userRequested))
+        metrics.record("radio_off", emptyMap())
     }
 
-    internal fun reportError(message: String) {
-        mutableState.value = EmergencyState.Error(message)
+    /** What SOS sees of Bluetooth. With the radio off that is nothing at all, and SOS waits. */
+    private val radio = object : SosRadio {
+        override fun nearby() = mutableSession.value?.ble?.nearby().orEmpty()
+        override fun sessions() = mutableSession.value?.core?.sessionHandles().orEmpty()
+        override fun setNeeds(connectTo: Set<String>, keep: Set<String>) { mutableSession.value?.ble?.setNeeds(connectTo, keep) }
     }
 
     private fun deviceLabel(): String = "${Build.MODEL.replace(' ', '_')}-${Primitives.randomBytes(2).toHex()}"
 
-    private const val KEY_AVAILABLE = "available_to_help"
-    private const val KEY_ENABLED = "emergency_enabled"
+    private const val KEY_RECEIVING = "sos_receiving"
+    private const val KEY_WANTED = "itantra_on"
+    private const val RETRY_MS = 10_000L
 }

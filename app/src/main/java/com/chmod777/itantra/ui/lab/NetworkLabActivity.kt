@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.lab
 
+import com.chmod777.itantra.network.ItantraNetwork
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -52,8 +53,6 @@ import com.chmod777.itantra.metrics.BenchmarkParams
 import com.chmod777.itantra.protocol.Priority
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
-import com.chmod777.itantra.service.EmergencyModeService
-import com.chmod777.itantra.service.EmergencyState
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
@@ -70,7 +69,7 @@ import java.util.Locale
 
 /**
  * DIAGNOSTIC SCREEN (Batch 1). Exercises the v1 networking stack on real phones:
- * Emergency mode, discovery, links, QR trust, trusted DTN messages, SOS and the
+ * Radio, discovery, links, QR trust, trusted DTN messages, SOS and the
  * transport benchmark. It is not product UI.
  */
 class NetworkLabActivity : ComponentActivity() {
@@ -78,7 +77,7 @@ class NetworkLabActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         NetworkingRuntime.init(this)
         // Diagnostic hook: `adb shell am start -n com.chmod777.itantra/.ui.lab.NetworkLabActivity --ez autostart true`.
-        if (intent.getBooleanExtra("autostart", false) && BluetoothPermissions.areGranted(this)) EmergencyModeService.start(this)
+        if (intent.getBooleanExtra("autostart", false) && BluetoothPermissions.areGranted(this)) ItantraNetwork.setOn(true)
         setContent {
             SIH_iTantraTheme {
                 Surface(Modifier.fillMaxSize()) { NetworkLabScreen() }
@@ -98,9 +97,9 @@ private fun NetworkLabScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val identity by NetworkingRuntime.identity.collectAsState()
-    val emergency by NetworkingRuntime.emergencyState.collectAsState()
+    val radio by NetworkingRuntime.radioStatus.collectAsState()
     val session by NetworkingRuntime.session.collectAsState()
-    val available by NetworkingRuntime.availableToHelp.collectAsState()
+    val receiving by NetworkingRuntime.receiving.collectAsState()
     var refresh by remember { mutableIntStateOf(0) }
     var permissionNote by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -116,25 +115,14 @@ private fun NetworkLabScreen() {
             Text("Labels: BLE_GATT / RFCOMM links are shown as measured. Nothing here is a product claim.", style = MaterialTheme.typography.bodySmall)
         }
         item {
-            Section("Emergency mode") {
-                Text("State: " + when (val s = emergency) {
-                    EmergencyState.Off -> "OFF"
-                    EmergencyState.Starting -> "starting…"
-                    EmergencyState.On -> "ON"
-                    is EmergencyState.Error -> "ERROR — ${s.message}"
-                })
+            Section("Radio") {
+                Text("State: $radio, SOS receiving: $receiving")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        if (BluetoothPermissions.areGranted(context)) EmergencyModeService.start(context) else permissionLauncher.launch(runtimePermissions())
-                    }) { Text("Start") }
-                    OutlinedButton(onClick = { EmergencyModeService.stop(context) }) { Text("Stop") }
+                    Button(onClick = { ItantraNetwork.setOn(true) }) { Text("On") }
+                    OutlinedButton(onClick = { ItantraNetwork.setOn(false) }) { Text("Off") }
                     OutlinedButton(onClick = { permissionLauncher.launch(runtimePermissions()) }) { Text("Permissions") }
                 }
                 if (permissionNote.isNotEmpty()) Text(permissionNote, style = MaterialTheme.typography.bodySmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = available, onCheckedChange = { NetworkingRuntime.setAvailableToHelp(it) })
-                    Text("  Available to help nearby users (SOS responder)")
-                }
                 session?.let { s ->
                     val status by s.ble.status.collectAsState()
                     Mono("adv=${status.advertising} scan=${status.scanning} err=${status.scanError ?: "-"} gattServer=${status.gattServer}")
@@ -150,15 +138,14 @@ private fun NetworkLabScreen() {
                 val sessions by s.core.sessions.collectAsState()
                 Section("Nearby (BLE) and secure sessions") {
                     if (peers.isEmpty()) Text("No iTantra advertisements seen yet.")
-                    peers.forEach { Mono("peer ${it.shortIdHex.take(8)} rssi=${it.rssi} seen ${it.lastSeenAgoMs / 1000}s ago linked=${it.linked} sos=${it.sosActive} helper=${it.availableToHelp}") }
-                    sessions.forEach { Mono("session ${it.linkId} ${it.transportKind.label} mtu=${it.negotiatedMtu ?: "-"} noise=${"%.0f".format(it.handshakeMs)}ms relay=${it.relaysBundles} helper=${it.availableToHelp}") }
+                    peers.forEach { Mono("peer ${it.shortIdHex.take(8)} rssi=${it.rssi} seen ${it.lastSeenAgoMs / 1000}s ago linked=${it.linked} sos=${it.sosActive} sosChoice=${it.receiving}") }
+                    sessions.forEach { Mono("session ${it.linkId} ${it.transportKind.label} mtu=${it.negotiatedMtu ?: "-"} noise=${"%.0f".format(it.handshakeMs)}ms relay=${it.relaysBundles}") }
                     RfcommControls(s)
                 }
             }
         }
         item { TrustedMessageSection(refresh) }
         item { StoreSection(refresh) }
-        session?.let { s -> item { SosSection(s) } }
         session?.let { s -> item { BenchmarkSection(s) } }
         item { Text("Metrics: ${NetworkingRuntime.metrics.file.absolutePath}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 24.dp)) }
     }
@@ -232,7 +219,6 @@ private fun TrustedMessageSection(refresh: Int) {
     var selected by remember { mutableStateOf<TrustedContact?>(null) }
     var text by remember { mutableStateOf("") }
     var language by remember { mutableStateOf("en") }
-    var urgent by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(refresh) { contacts = NetworkingRuntime.database.all() }
     val outgoing = remember(refresh) { NetworkingRuntime.dtn.outgoingMessages() }
@@ -248,14 +234,12 @@ private fun TrustedMessageSection(refresh: Int) {
         OutlinedTextField(text, { text = it }, label = { Text("Message") }, modifier = Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(language, { language = it.take(8) }, label = { Text("Lang") }, modifier = Modifier.weight(1f), singleLine = true)
-            Switch(urgent, { urgent = it })
-            Text("Urgent")
         }
         Button(onClick = {
             val contact = selected ?: run { error = "Choose a trusted contact."; return@Button }
             scope.launch {
                 error = try {
-                    NetworkingRuntime.dtn.createMessage(contact.nodeId, text, language, if (urgent) Priority.URGENT else Priority.NORMAL)
+                    NetworkingRuntime.dtn.createMessage(contact.nodeId, text, language)
                     text = ""
                     ""
                 } catch (e: IllegalArgumentException) {
@@ -301,7 +285,7 @@ private fun StoreSection(refresh: Int) {
 }
 
 @Composable
-private fun RfcommControls(s: com.chmod777.itantra.service.EmergencySession) {
+private fun RfcommControls(s: com.chmod777.itantra.service.RadioSession) {
     var show by remember { mutableStateOf(false) }
     OutlinedButton(onClick = { show = !show }) { Text(if (show) "Hide optional RFCOMM" else "Optional RFCOMM (bonded phones)") }
     if (show) {
@@ -312,76 +296,7 @@ private fun RfcommControls(s: com.chmod777.itantra.service.EmergencySession) {
 }
 
 @Composable
-private fun SosSection(s: com.chmod777.itantra.service.EmergencySession) {
-    val scope = rememberCoroutineScope()
-    val outgoing by s.sos.outgoing.collectAsState()
-    val incoming by s.sos.incomingOffers.collectAsState()
-    var category by remember { mutableStateOf(SosCategory.MEDICAL) }
-    var language by remember { mutableStateOf("en") }
-    var chat by remember { mutableStateOf("") }
-    Section("SOS") {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            SosCategory.entries.forEach { c ->
-                if (c == category) Button(onClick = { category = c }) { Text(c.label.take(5)) } else OutlinedButton(onClick = { category = c }) { Text(c.label.take(5)) }
-            }
-        }
-        OutlinedTextField(language, { language = it.take(8) }, label = { Text("Language") }, singleLine = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { s.sos.startSos(category, language) }) { Text("I NEED HELP") }
-            OutlinedButton(onClick = { s.sos.cancelSos() }) { Text("Cancel SOS") }
-        }
-        outgoing?.let { o ->
-            Text(if (o.phase == OutgoingSosState.Phase.SEARCHING) o.phase.label else "SOS: ${o.phase.label}")
-            Mono("wave=${o.wave} offered=${o.offeredCount} declined=${o.declinedCount}")
-            o.trust?.let { Text(it.label, style = MaterialTheme.typography.titleSmall) }
-            o.shortAuthString?.let {
-                Mono("Compare code with helper: $it")
-                OutlinedButton(onClick = { s.sos.markNearbyVerified(o.sosIdHex) }) { Text("Codes match in person") }
-            }
-            o.chat.forEach { Mono((if (it.fromMe) "me: " else "helper: ") + it.text) }
-            if (o.phase == OutgoingSosState.Phase.CONNECTED) ChatInput(chat, { chat = it }) { scope.launch { s.sos.sendChat(o.sosIdHex, chat, language); chat = "" } }
-        }
-        incoming.forEach { offer -> IncomingSosCard(s, offer, language) }
-    }
-}
-
-@Composable
-private fun IncomingSosCard(s: com.chmod777.itantra.service.EmergencySession, offer: IncomingSos, language: String) {
-    val scope = rememberCoroutineScope()
-    var chat by remember { mutableStateOf("") }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(if (offer.connection.name == "RELAYED") "Relayed emergency request" else "Someone nearby is requesting help", style = MaterialTheme.typography.titleSmall)
-            Mono("Category: ${offer.category.label}  Language: ${offer.language}  Age: ${offer.ageMs / 1000}s  Signal: ${offer.proximity ?: "n/a"}")
-            Text("${offer.connection.label} — ${offer.trust.label}")
-            Mono("Phase: ${offer.phase}")
-            offer.shortAuthString?.let { Mono("Compare code: $it") }
-            if (offer.phase == IncomingSos.Phase.OFFERED) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { scope.launch { s.sos.accept(offer.sosIdHex) } }) { Text("ACCEPT") }
-                    OutlinedButton(onClick = { scope.launch { s.sos.decline(offer.sosIdHex) } }) { Text("DECLINE") }
-                }
-            }
-            if (offer.phase == IncomingSos.Phase.RELAYED_NOTICE) Text("No live connection is available for relayed requests in v1.", style = MaterialTheme.typography.bodySmall)
-            offer.chat.forEach { Mono((if (it.fromMe) "me: " else "them: ") + it.text) }
-            if (offer.phase == IncomingSos.Phase.ACTIVE) {
-                ChatInput(chat, { chat = it }) { scope.launch { s.sos.sendChat(offer.sosIdHex, chat, language); chat = "" } }
-                OutlinedButton(onClick = { s.sos.markNearbyVerified(offer.sosIdHex) }) { Text("Codes match in person") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatInput(value: String, onChange: (String) -> Unit, onSend: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(value, onChange, modifier = Modifier.weight(1f), singleLine = true, label = { Text("Encrypted chat") })
-        Button(onClick = onSend, enabled = value.isNotBlank()) { Text("Send") }
-    }
-}
-
-@Composable
-private fun BenchmarkSection(s: com.chmod777.itantra.service.EmergencySession) {
+private fun BenchmarkSection(s: com.chmod777.itantra.service.RadioSession) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessions by s.core.sessions.collectAsState()

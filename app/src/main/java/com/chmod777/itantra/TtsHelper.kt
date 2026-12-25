@@ -93,7 +93,14 @@ class TtsHelper(private val context: Context) {
     /** Language codes with a real, verified voice behind them. */
     fun isSupported(languageCode: String): Boolean = voices.containsKey(languageCode)
 
+    /** Counts every request to stop, so that one that comes while a voice is still loading is not missed. */
+    @Volatile private var stops = 0
+
+    /** Ends whatever is being spoken, or about to be, within a few milliseconds. Never blocks. */
+    fun stopSpeaking() { stops++ }
+
     fun speak(text: String, languageCode: String) {
+        val stopsBefore = stops
         // Never log the message body itself; length is enough to debug routing.
         Log.d(TAG, "speak lang=$languageCode textLen=${text.length}")
 
@@ -127,7 +134,7 @@ class TtsHelper(private val context: Context) {
                     "synthesis done lang=$languageCode samples=${audio.samples.size} " +
                         "rate=${audio.sampleRate} deltaMs=${SystemClock.elapsedRealtime() - startMs}"
                 )
-                playAudio(audio.samples, audio.sampleRate)
+                playAudio(audio.samples, audio.sampleRate) { stops != stopsBefore }
             } catch (e: Throwable) {
                 Log.e(TAG, "synthesis/playback failed for '$languageCode'", e)
             }
@@ -236,13 +243,16 @@ class TtsHelper(private val context: Context) {
         }
     }
 
-    private fun playAudio(samples: FloatArray, sampleRate: Int) {
+    private fun playAudio(samples: FloatArray, sampleRate: Int, stopped: () -> Boolean) {
         stopCurrentAudioTrack()
+        if (stopped()) return
 
         val minBufferSize = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT
         )
-        val bufferSizeInBytes = maxOf(minBufferSize, samples.size * BYTES_PER_FLOAT)
+        // Short, so that a stop is heard at once.
+        val chunk = sampleRate / 10
+        val bufferSizeInBytes = maxOf(minBufferSize, 3 * chunk * BYTES_PER_FLOAT)
 
         val audioTrack = AudioTrack.Builder()
             .setAudioAttributes(
@@ -266,9 +276,14 @@ class TtsHelper(private val context: Context) {
         try {
             Log.d(TAG, "playback start samples=${samples.size} rate=$sampleRate")
             audioTrack.play()
-            audioTrack.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-            awaitDrain(audioTrack, samples.size, sampleRate)
-            Log.d(TAG, "playback end")
+            var written = 0
+            while (written < samples.size && !stopped()) {
+                val n = audioTrack.write(samples, written, minOf(chunk, samples.size - written), AudioTrack.WRITE_BLOCKING)
+                if (n <= 0) break
+                written += n
+            }
+            if (!stopped()) awaitDrain(audioTrack, written, sampleRate)
+            Log.d(TAG, "playback end stopped=${stopped()}")
         } finally {
             stopCurrentAudioTrack()
         }

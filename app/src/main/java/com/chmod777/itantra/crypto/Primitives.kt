@@ -30,9 +30,10 @@ object Domains {
     val DELETE = ascii("itantra-v1/delete")
     val SEALED_MESSAGE = ascii("itantra-v1/sealed-message")
     val NOISE_PROLOGUE = ascii("itantra-v1/noise-hop")
-    val SOS_REQUEST = ascii("itantra-v1/sos-request")
-    val SOS_OFFER = ascii("itantra-v1/sos-offer")
-    val SOS_CANCEL = ascii("itantra-v1/sos-cancel")
+    val SOS_ID = ascii("itantra-v2/sos-id")
+    val SOS_RESUME = ascii("itantra-v2/sos-resume")
+    val SOS_OFFER = ascii("itantra-v2/sos-offer")
+    val SOS_CANCEL = ascii("itantra-v2/sos-cancel")
     val SOS_SAS = ascii("itantra-v1/sos-sas-2")
     val SOS_SAS_COMMIT = ascii("itantra-v1/sos-sas-commit")
 
@@ -157,7 +158,17 @@ object Primitives {
     }
 }
 
-fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+private const val HEX = "0123456789abcdef"
+
+/** Runs for every Bluetooth signal that is heard, so it is kept cheap. */
+fun ByteArray.toHex(): String {
+    val out = CharArray(size * 2)
+    forEachIndexed { i, byte ->
+        out[i * 2] = HEX[byte.toInt() shr 4 and 15]
+        out[i * 2 + 1] = HEX[byte.toInt() and 15]
+    }
+    return String(out)
+}
 
 /** Truncated hex for debug metrics only; never a stable identity (spec §54). */
 fun ByteArray.shortHex(bytes: Int = 4): String = copyOf(minOf(bytes, size)).toHex()

@@ -1,5 +1,15 @@
 package com.chmod777.itantra.ui.app
 
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.chmod777.itantra.network.ItantraNetwork
+import com.chmod777.itantra.rules.HelpState
+import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.NetworkingRuntime
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -25,10 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.chmod777.itantra.MainScreen
-import com.chmod777.itantra.service.EmergencyState
-import com.chmod777.itantra.sos.HelperPromise
 import com.chmod777.itantra.sos.IncomingSos.Phase as IncomingSosPhase
-import com.chmod777.itantra.sos.OutgoingSosState.Phase as OutgoingSosPhase
 import com.chmod777.itantra.ui.lab.NetworkLabActivity
 
 /**
@@ -62,9 +69,6 @@ sealed interface Route {
     data object FingerprintCheck : Route
     data object AddContactName : Route
 
-    /** Choosing what kind of help is needed. Nothing is sent from here. */
-    data object SosCategory : Route
-
     /** The SOS this phone is asking for: searching, then the conversation. */
     data object SosActive : Route
 
@@ -73,6 +77,13 @@ sealed interface Route {
 
     /** The conversation with one person this phone is helping. */
     data class HelpingSos(val sosIdHex: String) : Route
+
+    /** Finished SOS conversations, and one of them to read. */
+    data object SosHistory : Route
+    data class SosPast(val sosIdHex: String) : Route
+
+    /** What Android still has to allow. */
+    data object Setup : Route
 
     data object ReportProblem : Route
 
@@ -120,7 +131,9 @@ private fun encodeRoute(route: Route): String = when (route) {
     Route.QrScan -> "scan"
     Route.FingerprintCheck -> "fingerprint"
     Route.AddContactName -> "name"
-    Route.SosCategory -> "sos"
+    Route.SosHistory -> "soshistory"
+    is Route.SosPast -> "sospast:" + route.sosIdHex
+    Route.Setup -> "setup"
     Route.SosActive -> "sosactive"
     Route.IncomingSos -> "sosincoming"
     Route.ReportProblem -> "report"
@@ -138,7 +151,9 @@ private fun decodeRoute(value: String): Route = when {
     value == "scan" -> Route.QrScan
     value == "fingerprint" -> Route.FingerprintCheck
     value == "name" -> Route.AddContactName
-    value == "sos" -> Route.SosCategory
+    value == "soshistory" -> Route.SosHistory
+    value.startsWith("sospast:") -> Route.SosPast(value.removePrefix("sospast:"))
+    value == "setup" -> Route.Setup
     value == "sosactive" -> Route.SosActive
     value == "sosincoming" -> Route.IncomingSos
     value == "report" -> Route.ReportProblem
@@ -160,13 +175,13 @@ private val RouteStackSaver: Saver<SnapshotStateList<Route>, Any> =
     )
 
 @Composable
-fun ITantraApp(modifier: Modifier = Modifier) {
+fun ITantraApp(modifier: Modifier = Modifier, opening: String? = null, onOpened: () -> Unit = {}) {
     val stack = rememberSaveable(saver = RouteStackSaver) { mutableStateListOf<Route>(Route.Main) }
-    ITantraApp(stack = stack, modifier = modifier)
+    ITantraApp(stack = stack, modifier = modifier, opening = opening, onOpened = onOpened)
 }
 
 @Composable
-fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
+fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, opening: String? = null, onOpened: () -> Unit = {}) {
     val context = LocalContext.current
     // No BuildConfig: the buildConfig feature is off and app/build.gradle.kts is shared with
     // the other lanes, so the debuggable flag is read off the running app instead.
@@ -174,19 +189,17 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
     val state = rememberAppState()
-    val emergencyState = rememberEmergencyState()
+    val radio by ItantraNetwork.radioStatus.collectAsState()
     val store = rememberMessageStore()
-    val availableToHelp = rememberAvailableToHelp()
+    val receiving by NetworkingRuntime.receiving.collectAsState()
     val outgoingSos = rememberOutgoingSos()
     // On a fresh install the intro goes on top of Home rather than replacing it, so finishing
     // it is one pop and nothing else has to know it happened.
-    LaunchedEffect(Unit) { if (!state.onboardingSeen) stack.add(Route.Onboarding) }
-    val incomingSos = rememberIncomingSos()
-
-    // An SOS asked for with the radio off waits here until the session comes up.
-    LaunchedEffect(emergencyState, state.pendingSosCategory) {
-        if (state.pendingSosCategory != null) state.sendPendingSos()
+    LaunchedEffect(Unit) {
+        if (!setupComplete(context) && Route.Setup !in stack) stack.add(Route.Setup)
+        if (!state.onboardingSeen && Route.Onboarding !in stack) stack.add(Route.Onboarding)
     }
+    val incomingSos = rememberIncomingSos()
 
     // Shaking is for when something is wrong, not when something is happening: never while a
     // take is being recorded or decoded, and never during an SOS.
@@ -198,14 +211,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
         if (stack.last() != Route.ReportProblem) stack.add(Route.ReportProblem)
     }
 
-    // Urgent is the one thing about a sent message the DTN tables do not keep, so the store is
-    // told at the moment of queueing and remembers it beside read/unread.
-    LaunchedEffect(state, store) {
-        state.onMessageQueued = { bundleIdHex, urgent ->
-            if (urgent) store.markUrgent(bundleIdHex)
-            store.refresh()
-        }
-    }
+    LaunchedEffect(state, store) { state.onMessageQueued = { store.refresh() } }
 
     // MIC_BLOCKED is the only one with somewhere to send the user; the others just clear.
     fun captureErrorAction() {
@@ -228,6 +234,15 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
     // when the phone is rotated at the moment the recognizer returns.
     LaunchedEffect(state.pendingTranscript) {
         val transcript = state.takePendingTranscript() ?: return@LaunchedEffect
+        // Words for an SOS go where they were spoken, and never into an ordinary message.
+        if (transcript.source == SOS_WORDS) {
+            state.sosWords = listOf(state.sosWords, transcript.text).filter { it.isNotBlank() }.joinToString(" ")
+            return@LaunchedEffect
+        }
+        if (transcript.source == SOS_CHAT) {
+            state.sosDraft = listOf(state.sosDraft, transcript.text).filter { it.isNotBlank() }.joinToString(" ")
+            return@LaunchedEffect
+        }
         state.applyTranscript(transcript)
         if (stack.last() != Route.NewMessage) {
             state.dismissCaptureError()
@@ -265,6 +280,55 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
 
     BackHandler(enabled = stack.size > 1) { pop() }
 
+    // A tapped notification. The place is put on top of Home, so that Back goes somewhere known.
+    LaunchedEffect(opening) {
+        val where = opening ?: return@LaunchedEffect
+        onOpened()
+        val route = when {
+            where == AlertCenter.OPEN_SOS_LIST -> Route.IncomingSos
+            where == AlertCenter.OPEN_OWN_SOS -> Route.SosActive
+            where == AlertCenter.OPEN_LOGS -> Route.Logs
+            where.startsWith(AlertCenter.OPEN_HELPING) -> Route.HelpingSos(where.removePrefix(AlertCenter.OPEN_HELPING))
+            where.startsWith(AlertCenter.OPEN_PERSON) -> {
+                store.refresh()
+                store.messages.firstOrNull { it.peerNodeIdHex == where.removePrefix(AlertCenter.OPEN_PERSON) }?.let { Route.MessageDetail(it.id) } ?: Route.Logs
+            }
+            else -> return@LaunchedEffect
+        }
+        if (stack.last() != route) {
+            resetToMain()
+            stack.add(route)
+        }
+    }
+
+    // What is on the screen needs no card and no sound.
+    val here = when (val route = stack.last()) {
+        Route.IncomingSos -> AlertCenter.OnScreen.SosList
+        Route.SosActive -> outgoingSos?.let { AlertCenter.OnScreen.SosChat(it.sosIdHex) }
+        is Route.HelpingSos -> AlertCenter.OnScreen.SosChat(route.sosIdHex)
+        is Route.MessageDetail -> store.messages.firstOrNull { it.id == route.id }?.peerNodeIdHex?.let { AlertCenter.OnScreen.Person(it) }
+        else -> null
+    }
+    val lifecycle = (context.findActivity() as? ComponentActivity)?.lifecycle
+    DisposableEffect(here, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) AlertCenter.onScreen = here
+            if (event == Lifecycle.Event.ON_PAUSE) AlertCenter.onScreen = null
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+
+    /** Holding a microphone on an SOS screen. The words come back through the same recognizer. */
+    var listening by remember { mutableStateOf(false) }
+    val startListening = { listening = state.startRecording() }
+    fun stopListening(source: String, heldMs: Long) {
+        if (!listening) return
+        listening = false
+        state.stopRecording()
+        if (heldMs >= MIN_HOLD_MS) state.startTranscription(source)
+    }
+
     // The one screen still coming from LegacyScreens.kt never applied window insets of its own:
     // it leaned on the Scaffold that MainActivity no longer has. Every new screen handles its
     // own, which is why only this one is wrapped.
@@ -276,7 +340,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                 languageCode = state.selectedLanguageCode,
                 unreadCount = store.unreadCount,
                 isTranscribing = state.isTranscribing,
-                emergencyState = emergencyState,
+                radio = radio,
                 onLanguageSelected = { state.selectedLanguageCode = it },
                 onStartRecording = state::startRecording,
                 onStopRecording = state::stopRecording,
@@ -289,16 +353,18 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                     push(Route.NewMessage)
                 },
                 onLogs = { push(Route.Logs) },
-                onStartEmergency = state::startEmergencyMode,
-                onStopEmergency = state::stopEmergencyMode,
+                onFixRadio = state::fixRadio,
                 onSettings = {
                     state.refreshContacts()
                     push(Route.Settings)
                 },
-                // A running SOS is reopened rather than started again.
-                onSos = { push(if (outgoingSos != null) Route.SosActive else Route.SosCategory) },
+                onSendSos = {
+                    state.startSos()
+                    push(Route.SosActive)
+                },
+                onOpenOwnSos = { push(Route.SosActive) },
                 sosInProgress = outgoingSos != null,
-                incomingSosCount = incomingSos.count { it.phase == IncomingSosPhase.OFFERED },
+                incomingSosCount = incomingSos.count { it.isOpen && it.phase != IncomingSosPhase.DECLINED },
                 onOpenIncomingSos = { push(Route.IncomingSos) },
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 captureError = state.captureError,
@@ -326,9 +392,6 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                 pairedDevices = state.pairedDevices,
                 onConnect = state::connectTo,
                 onListen = state::listenForBluetooth,
-                emergencyState = emergencyState,
-                onStartEmergency = state::startEmergencyMode,
-                onStopEmergency = state::stopEmergencyMode,
                 onOpenNetwork = { context.startActivity(Intent(context, NetworkLabActivity::class.java)) },
                 useLegacyTransport = state.useLegacyTransport,
                 onLegacyTransportChange = { state.useLegacyTransport = it },
@@ -342,8 +405,12 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                 contacts = state.contacts,
                 contactError = state.contactError,
                 onDismissContactError = { state.contactError = null },
-                availableToHelp = availableToHelp,
-                onAvailableChange = state::setAvailableToHelp,
+                on = radio != RadioStatus.OFF_BY_USER,
+                onTurnOn = state::turnOn,
+                receiving = receiving,
+                onReceivingChange = state::setReceiving,
+                onSetup = { push(Route.Setup) },
+                onSosHistory = { push(Route.SosHistory) },
                 onRenameSelf = state::renameSelf,
                 onAddContact = {
                     state.clearPendingContact()
@@ -390,32 +457,24 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                 )
             }
 
-            Route.SosCategory -> SosCategoryScreen(
-                emergencyOn = emergencyState is EmergencyState.On,
-                starting = state.pendingSosCategory != null,
-                onSend = { category ->
-                    state.startSos(category)
-                    stack.removeAt(stack.lastIndex)
-                    stack.add(Route.SosActive)
-                },
-                onBack = ::pop,
-                modifier = modifier
-            )
+            Route.Setup -> SetupScreen(onDone = ::pop, modifier = modifier)
 
             Route.SosActive -> {
                 val sos = outgoingSos
-                val starting = state.pendingSosCategory != null
-                if (sos == null && !starting) {
-                    // Cancelled, ended, or never started because the radio could not come up.
+                if (sos == null) {
                     LaunchedEffect(Unit) { resetToMain() }
-                } else if (sos != null && sos.phase == OutgoingSosPhase.ENDED) {
-                    LaunchedEffect(sos.phase) { resetToMain() }
-                } else if (sos == null || sos.phase == OutgoingSosPhase.SEARCHING) {
-                    // Also the screen for the seconds before the incident exists: asking for
-                    // help has to look like something immediately, not bounce back Home.
-                    SosSearchScreen(
+                } else if (!sos.someoneIsComing) {
+                    SosAskingScreen(
                         state = sos,
-                        category = state.pendingSosCategory,
+                        radio = radio,
+                        onFixRadio = state::fixRadio,
+                        words = state.sosWords,
+                        onWordsChange = { state.sosWords = it },
+                        onSay = state::saySos,
+                        onHoldStart = startListening,
+                        onHoldEnd = { stopListening(SOS_WORDS, it) },
+                        listening = listening,
+                        onAskLoudly = state::askLoudlyAgain,
                         onCancel = {
                             state.cancelSos()
                             resetToMain()
@@ -424,7 +483,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                     )
                 } else {
                     SosChatScreen(
-                        title = if (sos.helper == HelperPromise.State.ARRIVED) "Help is here" else "Help is coming",
+                        title = if (sos.help == HelpState.HERE) "Your helper is here" else "Someone is coming",
                         trust = sos.trust,
                         shortAuthString = sos.shortAuthString,
                         lines = sos.chat,
@@ -433,9 +492,12 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                         onSend = { state.sendSosChat(sos.sosIdHex) },
                         onMarkVerified = { state.markSosVerified(sos.sosIdHex) },
                         onBack = ::pop,
+                        onHoldStart = startListening,
+                        onHoldEnd = { stopListening(SOS_CHAT, it) },
+                        listening = listening,
                         actions = {
                             AskerActions(
-                                helperHere = sos.helper == HelperPromise.State.ARRIVED,
+                                helperHere = sos.help == HelpState.HERE,
                                 onHelperHere = state::markHelperHere,
                                 onEnd = {
                                     state.cancelSos()
@@ -448,9 +510,51 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                 }
             }
 
+            Route.SosHistory -> SosHistoryScreen(
+                past = remember { pastSosChats() },
+                onOpen = { push(Route.SosPast(it.sosIdHex)) },
+                onBack = ::pop,
+                modifier = modifier
+            )
+
+            is Route.SosPast -> {
+                val past = remember(route.sosIdHex) { pastSosChats().firstOrNull { it.sosIdHex == route.sosIdHex } }
+                if (past == null) {
+                    LaunchedEffect(route.sosIdHex) { pop() }
+                } else {
+                    SosChatScreen(
+                        title = if (past.mine) "Your SOS" else "You helped someone",
+                        trust = null,
+                        shortAuthString = null,
+                        lines = past.lines,
+                        draft = "",
+                        onDraftChange = {},
+                        onSend = {},
+                        onMarkVerified = {},
+                        onBack = ::pop,
+                        onHoldStart = {},
+                        onHoldEnd = {},
+                        listening = false,
+                        canWrite = false,
+                        modifier = modifier
+                    )
+                }
+            }
+
             Route.IncomingSos -> IncomingSosScreen(
                 offers = incomingSos,
-                onAccept = { offer -> state.acceptSos(offer.sosIdHex) },
+                muted = AlertCenter.sosMuted,
+                onMute = AlertCenter::muteSos,
+                onUnmute = AlertCenter::unmuteSos,
+                onHistory = { push(Route.SosHistory) },
+                onAccept = { offer ->
+                    state.acceptSos(offer.sosIdHex).also { problem ->
+                        if (problem == null) {
+                            state.sosDraft = ""
+                            push(Route.HelpingSos(offer.sosIdHex))
+                        }
+                    }
+                },
                 onDecline = { offer -> state.declineSos(offer.sosIdHex) },
                 onOpen = { offer -> push(Route.HelpingSos(offer.sosIdHex)) },
                 onBack = ::pop,
@@ -463,7 +567,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                     LaunchedEffect(route.sosIdHex) { pop() }
                 } else {
                     SosChatScreen(
-                        title = offer.category.label,
+                        title = offer.words.category?.label ?: "Someone needs help",
                         trust = offer.trust,
                         shortAuthString = offer.shortAuthString,
                         lines = offer.chat,
@@ -472,6 +576,10 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
                         onSend = { state.sendSosChat(offer.sosIdHex) },
                         onMarkVerified = { state.markSosVerified(offer.sosIdHex) },
                         onBack = ::pop,
+                        onHoldStart = startListening,
+                        onHoldEnd = { stopListening(SOS_CHAT, it) },
+                        listening = listening,
+                        canWrite = offer.phase == IncomingSosPhase.ACTIVE,
                         actions = {
                             HelperActions(
                                 offer = offer,
@@ -578,18 +686,16 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
             Route.NewMessage -> ComposerScreen(
                 draft = state.draft,
                 onDraftChange = { state.draft = it },
-                mode = state.composerMode,
-                onModeChange = { state.composerMode = it },
                 recipients = state.recipients,
                 selectedRecipientHex = state.selectedRecipientHex,
                 onSelectRecipient = { state.selectedRecipientHex = it },
-                emergencyOn = emergencyState is EmergencyState.On,
-                onStartEmergency = state::startEmergencyMode,
+                radio = radio,
+                onFixRadio = state::fixRadio,
                 isSending = state.isSending,
                 sendError = state.sendError,
                 onDismissError = { state.sendError = null },
                 sentToken = state.sentCount,
-                onSend = { state.sendMessage(state.draft, state.composerMode == MessageMode.URGENT) {} },
+                onSend = { state.sendMessage(state.draft) {} },
                 onSent = { resetToMain() },
                 onBack = {
                     state.discardDraft()
@@ -632,3 +738,9 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier) {
         }
     }
 }
+
+private const val SOS_WORDS = "SOS_WORDS"
+private const val SOS_CHAT = "SOS_CHAT"
+
+/** Newest first. Only the ones that are over and in which something was said. */
+private fun pastSosChats() = NetworkingRuntime.database.load().filter { it.endedWallMs != null && it.lines.isNotEmpty() }.reversed()

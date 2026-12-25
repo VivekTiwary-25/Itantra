@@ -1,11 +1,16 @@
 package com.chmod777.itantra.ui.app
 
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.sos.AcceptResult
 import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,7 +31,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.chmod777.itantra.DATE_FORMAT
-import com.chmod777.itantra.LATENCY_TAG
 import com.chmod777.itantra.Message
 import com.chmod777.itantra.MessageDeliveryState
 import com.chmod777.itantra.MessageDirection
@@ -50,7 +54,6 @@ import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosManager
 import com.chmod777.itantra.service.NetworkingRuntime
-import com.chmod777.itantra.service.EmergencyState
 import com.chmod777.itantra.toMessageDeliveryState
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.BluetoothRfcommTransport
@@ -58,7 +61,6 @@ import com.chmod777.itantra.transport.PairedBluetoothDevice
 import com.chmod777.itantra.transport.RfcommConnectionState
 import com.chmod777.itantra.transport.SendMessageResult
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,7 +90,6 @@ internal class AppState(
     draftLanguageCodeState: MutableState<String>,
     selectedLanguageCodeState: MutableState<String>,
     sendErrorState: MutableState<String?>,
-    composerModeState: MutableState<MessageMode>,
 ) {
     /** The v1 BLE/DTN stack is the default. Legacy RFCOMM relays in plaintext and its ACK
      *  proves only the next hop, so it stays opt-in. */
@@ -96,15 +97,20 @@ internal class AppState(
     var selectedRecipientHex by selectedRecipientHexState
     var draft by draftState
     var draftLanguageCode by draftLanguageCodeState
-    var selectedLanguageCode by selectedLanguageCodeState
+    private var languageState by selectedLanguageCodeState
+    /** Remembered for good: nobody wants to choose their language again after a restart. */
+    var selectedLanguageCode: String
+        get() = languageState
+        set(value) {
+            languageState = value
+            runCatching { permissionPrefs.edit().putString(KEY_LANGUAGE, value).apply() }
+        }
     var sendError by sendErrorState
-    var composerMode by composerModeState
 
     // Owned by the process, so a recreated screen finds the same engine, the same recorder and
     // any take still being decoded. See CaptureSession for the crash that forced this.
     val speech: SpeechEngine get() = CaptureSession.speech
     val recordingFile: File get() = CaptureSession.recordingFile
-    private val recorder get() = CaptureSession.recorder
 
     var recipients by mutableStateOf(emptyList<RecipientOption>())
         private set
@@ -134,7 +140,7 @@ internal class AppState(
         private set(value) { CaptureSession.captureError = value }
 
     /** Set while a permission prompt is open, so a granted result can start what was asked for. */
-    private var pendingEmergencyStart = false
+    private var askedForBluetooth = false
 
     /**
      * Whether the system has ever been shown the microphone dialog for this install. Android
@@ -195,7 +201,7 @@ internal class AppState(
             discardRecording()
             return false
         }
-        recorder.start()
+        CaptureSession.startRecording()
         return true
     }
 
@@ -225,7 +231,7 @@ internal class AppState(
 
     private fun discardRecording() = CaptureSession.discardRecording()
 
-    fun stopRecording() = recorder.stop()
+    fun stopRecording() = CaptureSession.stopRecording()
 
     /**
      * Shared by PTT-release and Hands-free Done. The work runs in the session, outside this
@@ -243,9 +249,6 @@ internal class AppState(
     fun applyTranscript(transcript: Transcript) {
         draft = transcript.text
         draftLanguageCode = transcript.languageCode
-        // Urgent is never inherited by the next take: a sticky flag is how someone sends an
-        // ordinary message as Urgent without meaning to.
-        composerMode = MessageMode.NORMAL
         sendError = null
         recipients = ItantraNetwork.recipients()
     }
@@ -258,7 +261,6 @@ internal class AppState(
     fun beginTypedMessage() {
         draft = ""
         draftLanguageCode = selectedLanguageCode
-        composerMode = MessageMode.NORMAL
         sendError = null
         recipients = ItantraNetwork.recipients()
     }
@@ -268,15 +270,11 @@ internal class AppState(
         sendError = null
     }
 
-    /**
-     * Told about every message that reached the queue, so whatever is showing Logs can remember
-     * the one thing the engine does not store: that the sender chose Urgent. The DTN `outgoing`
-     * table keeps no priority column, so without this the tag would vanish on a restart.
-     */
-    var onMessageQueued: ((bundleIdHex: String, urgent: Boolean) -> Unit)? = null
+    /** Told about every message that reached the queue, so that Logs shows it at once. */
+    var onMessageQueued: (() -> Unit)? = null
 
     /** [onSent] runs only when the message actually left; a failure sets [sendError] instead. */
-    fun sendMessage(text: String, urgent: Boolean = false, onSent: () -> Unit) {
+    fun sendMessage(text: String, onSent: () -> Unit) {
         draftLanguageCode = TextLanguage.of(text, draftLanguageCode)
         if (!useLegacyTransport) {
             val recipient = recipients.firstOrNull { it.nodeIdHex == selectedRecipientHex }
@@ -284,9 +282,9 @@ internal class AppState(
                 sendError = "Choose a trusted contact. Unknown people cannot be addressed; use SOS instead."
                 return
             }
-            ItantraNetwork.queueTrustedMessage(recipient.nodeIdHex, text, draftLanguageCode, urgent)
+            ItantraNetwork.queueTrustedMessage(recipient.nodeIdHex, text, draftLanguageCode)
                 .onSuccess { bundleIdHex ->
-                    onMessageQueued?.invoke(bundleIdHex, urgent)
+                    onMessageQueued?.invoke()
                     sentCount++
                     val now = LocalDateTime.now()
                     messages.add(
@@ -341,21 +339,8 @@ internal class AppState(
         }
     }
 
-    /**
-     * Speaks a message again. A received message is text — there is no recording of it, which is
-     * the point of the project — so replay is a fresh TTS pass, not a player. It runs off the main
-     * thread and swallows its own failures: a mute phone must not take the screen down with it.
-     */
-    fun speakAgain(text: String, languageCode: String) {
-        scope.launch(Dispatchers.Default) {
-            try {
-                Log.d(LATENCY_TAG, "[TTS] replay lang=$languageCode")
-                speech.speak(text, languageCode)
-            } catch (e: Throwable) {
-                Log.e(LATENCY_TAG, "[TTS] replay failed lang=$languageCode", e)
-            }
-        }
-    }
+    /** There is no recording of a message, only its text, so replay speaks it again. */
+    fun speakAgain(text: String, languageCode: String) = AlertCenter.playOnce(text, languageCode)
 
     /** The contact sheet calls this after a contact is added, so the new one shows up at once. */
     fun refreshRecipients() {
@@ -364,80 +349,44 @@ internal class AppState(
 
     // ---- SOS -------------------------------------------------------------------------
 
-    /** What to send as soon as a session exists, when SOS was asked for with the radio off. */
-    var pendingSosCategory by mutableStateOf<SosCategory?>(null)
-        private set
-
     var sosDraft by mutableStateOf("")
 
-    private val sos: SosManager? get() = NetworkingRuntime.session.value?.sos
+    /** What the sender has typed or said about their own SOS so far. */
+    var sosWords by mutableStateOf("")
 
-    /**
-     * Starts an SOS, switching the radio on first if it is off. Someone asking for help should
-     * not have to find a second switch, so the one button does both; [pendingSosCategory] is
-     * what the navigation watches to finish the job once a session exists.
-     */
-    fun startSos(category: SosCategory) {
-        val manager = sos
-        if (manager == null) {
-            pendingSosCategory = category
-            startEmergencyMode()
-            return
-        }
-        pendingSosCategory = null
-        manager.startSos(category, selectedLanguageCode)
+    private val sos: SosManager get() = NetworkingRuntime.sos
+
+    /** It is out the moment the button is full, also when Bluetooth has to come on first. */
+    fun startSos() {
+        sosWords = ""
+        sosDraft = ""
+        sos.startSos(null, selectedLanguageCode)
+        ItantraNetwork.setOn(true)
     }
 
-    /** Called by the navigation when a session appears and an SOS was waiting for one. */
-    fun sendPendingSos() {
-        val category = pendingSosCategory ?: return
-        val manager = sos ?: return
-        pendingSosCategory = null
-        manager.startSos(category, selectedLanguageCode)
-    }
+    fun saySos(text: String, category: SosCategory?) = sos.say(text, TextLanguage.of(text, selectedLanguageCode), category)
+    fun askLoudlyAgain() = sos.askLoudlyAgain()
+    fun cancelSos() = sos.cancelSos()
+    fun markHelperHere() = sos.markHelperHere()
+    fun stillGoing(sosIdHex: String) = sos.stillGoing(sosIdHex)
 
-    fun cancelSos() {
-        pendingSosCategory = null
-        sos?.cancelSos()
+    /** The helper steps back. The SOS itself goes on and others are asked. */
+    fun cannotGo(sosIdHex: String) = sos.cannotGo(sosIdHex)
+    fun declineSos(sosIdHex: String) = sos.decline(sosIdHex)
+
+    /** Returns why it was not possible, or null. */
+    fun acceptSos(sosIdHex: String): String? = when (sos.accept(sosIdHex)) {
+        AcceptResult.ACCEPTED -> null
+        AcceptResult.ALREADY_GOING_TO_SOMEONE -> "You are already on the way to someone. Tell them you can't go before you accept this one."
+        AcceptResult.NOT_POSSIBLE -> "This person has help now, or has ended their SOS."
     }
 
     /** Only ever called from a tap on CODES MATCH IN PERSON. */
-    fun markSosVerified(sosIdHex: String) {
-        sos?.markNearbyVerified(sosIdHex)
-    }
+    fun markSosVerified(sosIdHex: String) = sos.markNearbyVerified(sosIdHex)
 
     fun sendSosChat(sosIdHex: String) {
         val text = sosDraft.trim()
-        if (text.isEmpty()) return
-        val manager = sos ?: return
-        sosDraft = ""
-        scope.launch { runCatching { manager.sendChat(sosIdHex, text, TextLanguage.of(text, selectedLanguageCode)) } }
-    }
-
-    fun markHelperHere() {
-        val manager = sos ?: return
-        scope.launch { runCatching { manager.markHelperHere() } }
-    }
-
-    fun stillGoing(sosIdHex: String) {
-        val manager = sos ?: return
-        scope.launch { runCatching { manager.stillGoing(sosIdHex) } }
-    }
-
-    /** The helper steps back. The SOS itself goes on and others are asked. */
-    fun cannotGo(sosIdHex: String) {
-        val manager = sos ?: return
-        scope.launch { runCatching { manager.endSession(sosIdHex) } }
-    }
-
-    fun acceptSos(sosIdHex: String) {
-        val manager = sos ?: return
-        scope.launch { runCatching { manager.accept(sosIdHex) } }
-    }
-
-    fun declineSos(sosIdHex: String) {
-        val manager = sos ?: return
-        scope.launch { runCatching { manager.decline(sosIdHex) } }
+        if (sos.sendChat(sosIdHex, text, TextLanguage.of(text, selectedLanguageCode))) sosDraft = ""
     }
 
     // ---- trust: adding, naming and removing contacts ---------------------------------
@@ -482,7 +431,7 @@ internal class AppState(
         NetworkingRuntime.renameSelf(trimmed)
     }
 
-    fun setAvailableToHelp(available: Boolean) = NetworkingRuntime.setAvailableToHelp(available)
+    fun setReceiving(choice: SosReceiving) = NetworkingRuntime.setReceiving(choice)
 
     /**
      * Takes the payload of a scanned QR. Verifies the capsule's own signature and refuses this
@@ -580,17 +529,23 @@ internal class AppState(
 
     // ---- radio -----------------------------------------------------------------------
 
-    /** Asks for the nearby-devices permissions first when they are missing. */
-    fun startEmergencyMode() {
-        if (BluetoothPermissions.areGranted(context)) {
-            ItantraNetwork.startEmergencyMode(context)
-        } else {
-            pendingEmergencyStart = true
-            requestBluetoothPermissions()
+    /** Does whatever is missing for the radio to run: the user's own switch, the permission, or Bluetooth. */
+    fun fixRadio() {
+        ItantraNetwork.setOn(true)
+        when (ItantraNetwork.radioStatus.value) {
+            RadioStatus.NEEDS_PERMISSION -> {
+                // Asked before without success: Android may not show its question again.
+                if (askedForBluetooth) openAppSettings(context) else requestBluetoothPermissions()
+                askedForBluetooth = true
+            }
+            RadioStatus.WAITING_FOR_BLUETOOTH -> runCatching {
+                context.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            else -> Unit
         }
     }
 
-    fun stopEmergencyMode() = ItantraNetwork.stopEmergencyMode(context)
+    fun turnOn(on: Boolean) = ItantraNetwork.setOn(on)
 
     fun listenForBluetooth() = transport.listen { transportState = it }
 
@@ -603,9 +558,8 @@ internal class AppState(
                 pairedDevices = BluetoothPermissions.pairedDevices(context)
                 listenForBluetooth()
             }
-            if (pendingEmergencyStart) ItantraNetwork.startEmergencyMode(context)
         }
-        pendingEmergencyStart = false
+        ItantraNetwork.refresh()
     }
 
     internal fun refreshPairedDevices() {
@@ -615,6 +569,7 @@ internal class AppState(
     private companion object {
         const val KEY_MIC_ASKED = "mic_ever_asked"
         const val KEY_ONBOARDED = "onboarding_seen"
+        const val KEY_LANGUAGE = "message_language"
     }
 }
 
@@ -681,10 +636,10 @@ internal fun rememberAppState(): AppState {
     val selectedRecipientHex = rememberSaveable { mutableStateOf<String?>(null) }
     val draft = rememberSaveable { mutableStateOf("") }
     val draftLanguageCode = rememberSaveable { mutableStateOf("en") }
-    val selectedLanguageCode = rememberSaveable { mutableStateOf("en") }
+    val selectedLanguageCode = rememberSaveable {
+        mutableStateOf(context.getSharedPreferences("ui_permissions", Context.MODE_PRIVATE).getString("message_language", null) ?: "en")
+    }
     val sendError = rememberSaveable { mutableStateOf<String?>(null) }
-    // An enum is Serializable, so Urgent survives a rotation the same way the draft text does.
-    val composerMode = rememberSaveable { mutableStateOf(MessageMode.NORMAL) }
 
     // The state needs the permission launcher and the launcher's result needs the state, so the
     // launcher reads it through a holder that is filled in the moment the state exists.
@@ -725,17 +680,12 @@ internal fun rememberAppState(): AppState {
             draftLanguageCodeState = draftLanguageCode,
             selectedLanguageCodeState = selectedLanguageCode,
             sendErrorState = sendError,
-            composerModeState = composerMode,
         ).also { stateHolder.value = it }
     }
 
     DisposableEffect(transport) { onDispose { transport.close() } }
     // The recognizer is deliberately not released here. Releasing it from a composition is what
     // crashed the app: a rotation during a decode freed it while the decoder was inside it.
-
-    LaunchedEffect(Unit) {
-        if (!BluetoothPermissions.areGranted(context)) requestBluetoothPermissions()
-    }
 
     LaunchedEffect(state.useLegacyTransport) {
         if (state.useLegacyTransport && BluetoothPermissions.areGranted(context)) {
@@ -744,7 +694,6 @@ internal fun rememberAppState(): AppState {
         }
     }
 
-    val speech = CaptureSession.speech
     LaunchedEffect(transport) {
         transport.onMessageReceived { received ->
             val text = received.message.text
@@ -761,17 +710,7 @@ internal fun rememberAppState(): AppState {
                 )
             )
             transport.sendAcknowledgement(received.message.messageId, received.sourcePeerAddress)
-            // Speak only once the text is in Logs and the ACK is away. Model loading takes
-            // seconds, so it runs off the RFCOMM reader thread, and every failure stays inside
-            // this block: transport must survive a mute phone.
-            scope.launch(Dispatchers.Default) {
-                try {
-                    Log.d(LATENCY_TAG, "[TTS] received-message speak lang=$languageCode")
-                    speech.speak(text, languageCode)
-                } catch (e: Throwable) {
-                    Log.e(LATENCY_TAG, "[TTS] received-message speak failed lang=$languageCode", e)
-                }
-            }
+            AlertCenter.playOnce(text, languageCode)
         }
         transport.onAcknowledgementReceived { acknowledgedMessageId ->
             val index = messages.indexOfFirst {
@@ -779,37 +718,6 @@ internal fun rememberAppState(): AppState {
             }
             if (index >= 0) {
                 messages[index] = messages[index].copy(deliveryState = legacyAcknowledgedState())
-            }
-        }
-    }
-
-    // v1 stack receive path: only authenticated end-recipient deliveries arrive here, so a relay
-    // phone never shows or speaks messages it merely carries (execution spec §8.4).
-    LaunchedEffect(Unit) {
-        ItantraNetwork.pendingDeliveries.collect { deliveries ->
-            deliveries.forEach { delivery ->
-                ItantraNetwork.acknowledgeDelivery(delivery.bundleIdHex)
-                val now = LocalDateTime.now()
-                messages.add(
-                    Message(
-                        text = delivery.text,
-                        date = now.format(DATE_FORMAT),
-                        timestamp = now.format(TIME_FORMAT),
-                        direction = MessageDirection.RECEIVED,
-                        isRead = false,
-                        languageCode = delivery.languageCode,
-                        peerName = delivery.senderName,
-                    )
-                )
-                scope.launch(Dispatchers.Default) {
-                    try {
-                        ItantraNetwork.recordProductTiming("product_tts_start", mapOf("lang" to delivery.languageCode))
-                        speech.speak(delivery.text, delivery.languageCode)
-                        ItantraNetwork.recordProductTiming("product_tts_returned", mapOf("lang" to delivery.languageCode))
-                    } catch (e: Throwable) {
-                        Log.e(LATENCY_TAG, "[TTS] delivered-message speak failed lang=${delivery.languageCode}", e)
-                    }
-                }
             }
         }
     }
@@ -833,31 +741,10 @@ internal fun rememberAppState(): AppState {
     return state
 }
 
-/** Convenience for screens that only need the radio's on/off state. */
+/** The SOS this phone is asking for, or null. */
 @Composable
-fun rememberEmergencyState(): EmergencyState = ItantraNetwork.emergencyState.collectAsState().value
+internal fun rememberOutgoingSos(): OutgoingSosState? = NetworkingRuntime.sos.outgoing.collectAsState().value
 
-/** Whether this phone offers itself to strangers' SOS calls. */
+/** SOS calls from other people that this phone knows of. */
 @Composable
-internal fun rememberAvailableToHelp(): Boolean =
-    NetworkingRuntime.availableToHelp.collectAsState().value
-
-/**
- * The SOS this phone is asking for, or null. The flows live on the session, which comes and
- * goes with Emergency mode, so an empty stand-in keeps the number of composable calls the same
- * whether or not the radio is on.
- */
-@Composable
-internal fun rememberOutgoingSos(): OutgoingSosState? {
-    val session by NetworkingRuntime.session.collectAsState()
-    val flow = remember(session) { session?.sos?.outgoing ?: MutableStateFlow(null) }
-    return flow.collectAsState().value
-}
-
-/** SOS calls from other people that this phone can hear. */
-@Composable
-internal fun rememberIncomingSos(): List<IncomingSos> {
-    val session by NetworkingRuntime.session.collectAsState()
-    val flow = remember(session) { session?.sos?.incomingOffers ?: MutableStateFlow(emptyList()) }
-    return flow.collectAsState().value
-}
+internal fun rememberIncomingSos(): List<IncomingSos> = NetworkingRuntime.sos.incomingOffers.collectAsState().value

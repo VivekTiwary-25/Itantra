@@ -1,87 +1,180 @@
 package com.chmod777.itantra.sos
 
-import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.metrics.MetricsSink
-import com.chmod777.itantra.protocol.FrameType
-import com.chmod777.itantra.protocol.ID_BYTES
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
-import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.protocol.SosOfferFrame
-import com.chmod777.itantra.protocol.SosSimpleFrame
+import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.PeerCapabilities
 import com.chmod777.itantra.session.SessionHandle
 import com.chmod777.itantra.testing.FakeClock
 import com.chmod777.itantra.transport.TransportKind
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 
-/** TEST DOUBLE: a live session whose sent frames are recorded instead of transmitted. */
-class RecordingHandle(override val peerSessionKey: String, helper: Boolean = true) : SessionHandle {
-    val sent = mutableListOf<ProtocolFrame>()
-    override val linkId = "link-$peerSessionKey"
-    override val transportKind = TransportKind.IN_MEMORY_TEST
-    override val peerShortIdHex = peerSessionKey
-    override val capabilities = PeerCapabilities(1, if (helper) PeerCapabilities.FLAG_SOS_RESPONDER else 0)
-    override val handshakeHash = Primitives.sha256(peerSessionKey.toByteArray())
-    override val openedAtNs = 0L
-    override val negotiatedMtu: Int? = null
-    override suspend fun sendFrame(frame: ProtocolFrame) { sent += frame }
-    override suspend fun close() = Unit
+/** TEST DOUBLE for the database: outlives the engine, the way a file outlives the app. */
+class MemorySosStore : SosStore {
+    val headers = LinkedHashMap<String, SavedSos>()
+    val lines = HashMap<String, MutableList<SosChatLine>>()
 
-    fun offers() = sent.filterIsInstance<SosOfferFrame>()
-    fun simple(type: FrameType) = sent.filter { it is SosSimpleFrame && it.type == type }
-}
-
-/** One phone's real [SosManager] on virtual time, so fifteen minutes pass in milliseconds. */
-@OptIn(ExperimentalCoroutinesApi::class)
-class SosHarness(private val scope: TestScope, config: ProtocolConfig = ProtocolConfig.DEFAULT) {
-    val clock = FakeClock()
-    val live = mutableListOf<RecordingHandle>()
-    val sos = SosManager(
-        scope.backgroundScope, clock, config, MetricsSink.NONE,
-        sessions = { live.toList() },
-        rssiSamples = { listOf(-50, -52, -49) },
-        helpersInRange = { live.map { it.peerShortIdHex } },
-        prioritizeConnections = {},
-    )
-
-    fun join(key: String) = RecordingHandle(key).also { live += it }
-
-    fun leave(handle: RecordingHandle) {
-        live -= handle
-        sos.onSessionClosed(handle)
-        scope.runCurrent()
+    override fun load() = headers.values.map {
+        SavedSos(
+            it.sosIdHex, it.mine, it.publicKey, it.signingSeed?.copyOf(), it.cancelSignature, it.personKey, it.words, it.startedWallMs,
+            it.endedWallMs, it.phase, it.arrived, it.verified, it.resumeSecret, lines[it.sosIdHex].orEmpty().toList(),
+        )
     }
 
-    fun reopen(handle: RecordingHandle) {
-        live += handle
-        sos.onSessionOpened(handle)
-        scope.runCurrent()
+    override fun save(sos: SavedSos) {
+        headers[sos.sosIdHex] = SavedSos(
+            sos.sosIdHex, sos.mine, sos.publicKey, sos.signingSeed?.copyOf(), sos.cancelSignature, sos.personKey, sos.words, sos.startedWallMs,
+            sos.endedWallMs, sos.phase, sos.arrived, sos.verified, sos.resumeSecret, emptyList(),
+        )
+    }
+
+    override fun addLine(sosIdHex: String, line: SosChatLine) { lines.getOrPut(sosIdHex) { mutableListOf() } += line }
+
+    override fun forgetWithoutChat(sosIdHex: String) {
+        check(lines[sosIdHex].isNullOrEmpty())
+        headers.remove(sosIdHex)
+    }
+}
+
+/**
+ * Phones running the real SOS engine on virtual time, with a TEST DOUBLE for Bluetooth: phones in
+ * range hear each other, and connect when an engine asks for it. Frames really are encoded and
+ * decoded. Fifteen minutes pass in milliseconds.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SosWorld(private val test: TestScope, private val config: ProtocolConfig = ProtocolConfig.DEFAULT) {
+    val clock = FakeClock()
+    val phones = mutableListOf<Phone>()
+    private var links = 0
+    /** Set false to connect phones by hand with [link]. */
+    var autoConnect = true
+
+    inner class Link(val owner: Phone, val peer: Phone, override val linkId: String, override val handshakeHash: ByteArray) : SessionHandle {
+        lateinit var other: Link
+        override val peerSessionKey = peer.sessionKey
+        override val transportKind = TransportKind.IN_MEMORY_TEST
+        override val peerShortIdHex = peer.shortId
+        override val capabilities = PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.flagsFor(peer.receiving))
+        override val openedAtNs = 0L
+        override val negotiatedMtu: Int? = null
+        override suspend fun close() = unlink(owner, peer)
+        override suspend fun sendFrame(frame: ProtocolFrame) {
+            if (this !in owner.live) return
+            val received = ProtocolFrame.decode(frame.encode(), config)
+            owner.sent += peer.name to received
+            peer.sos.onFrame(other, received)
+        }
+    }
+
+    inner class Phone(val name: String, var receiving: SosReceiving, var signalDbm: Int) : SosRadio {
+        val store = MemorySosStore()
+        val live = mutableListOf<Link>()
+        val sent = mutableListOf<Pair<String, ProtocolFrame>>()
+        val events = mutableListOf<SosEvent>()
+        val outOfRange = mutableSetOf<Phone>()
+        var sessionKey = "key-$name-0"
+        var shortId = "id-$name-0"
+        private var starts = 0
+        var wanted = emptySet<String>()
+        lateinit var scope: CoroutineScope
+        lateinit var sos: SosManager
+
+        init { boot() }
+
+        private fun boot() {
+            scope = CoroutineScope(test.backgroundScope.coroutineContext + Job(test.backgroundScope.coroutineContext[Job]))
+            sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store).also { it.receiving = receiving }
+            scope.launch { sos.events.collect { events += it } }
+        }
+
+        fun hears(other: Phone) = other !== this && other !in outOfRange && this !in other.outOfRange
+        override fun sessions(): List<SessionHandle> = live.toList()
+        override fun nearby() = phones.filter { hears(it) }.map {
+            val signal = it.sos.signal.value
+            NearbyPhone(it.shortId, it.signalDbm, it.receiving, signal.open, signal.help)
+        }
+
+        override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
+            wanted = connectTo
+            if (!autoConnect || connectTo.isEmpty()) return
+            scope.launch { phones.filter { it.shortId in connectTo && hears(it) }.forEach { link(this@Phone, it) } }
+        }
+
+        /** The app is killed and started again, or the whole phone is. */
+        fun restart() {
+            live.toList().forEach { unlink(this, it.peer) }
+            scope.cancel()
+            starts++
+            sessionKey = "key-$name-$starts"
+            shortId = "id-$name-$starts"
+            boot()
+            test.runCurrent()
+        }
+
+        fun walkAway(from: Phone) {
+            outOfRange += from
+            unlink(this, from)
+        }
+
+        fun comeBack(to: Phone) { outOfRange -= to }
+
+        val mine get() = sos.outgoing.value
+        val list get() = sos.incomingOffers.value
+        fun offersFrom(phone: Phone) = phone.sent.count { it.first == name && it.second is SosOfferFrame }
+        inline fun <reified E : SosEvent> count() = events.count { it is E }
+    }
+
+    fun phone(name: String, receiving: SosReceiving = SosReceiving.NORMAL, signalDbm: Int = -60) =
+        Phone(name, receiving, signalDbm).also { phones += it }
+
+    fun link(a: Phone, b: Phone) {
+        if (a.live.any { it.peer === b }) return
+        val hash = Primitives.sha256("link-${links++}".toByteArray())
+        val ab = Link(a, b, "l$links", hash)
+        val ba = Link(b, a, "l$links", hash)
+        ab.other = ba
+        ba.other = ab
+        a.live += ab
+        b.live += ba
+        a.sos.onSessionOpened(ab)
+        b.sos.onSessionOpened(ba)
+    }
+
+    fun unlink(a: Phone, b: Phone) {
+        val ab = a.live.firstOrNull { it.peer === b } ?: return
+        a.live -= ab
+        b.live -= ab.other
+        a.sos.onSessionClosed(ab)
+        b.sos.onSessionClosed(ab.other)
     }
 
     fun run(seconds: Int) = repeat(seconds) {
         clock.advance(1_000)
-        scope.advanceTimeBy(1_000)
-        scope.runCurrent()
+        test.advanceTimeBy(1_000)
+        test.runCurrent()
     }
 
-    suspend fun reply(handle: RecordingHandle, type: FrameType, sosId: ByteArray) {
-        sos.onFrame(handle, SosSimpleFrame(type, sosId))
-        scope.runCurrent()
-    }
+    /** [helper] sees the sender's SOS and accepts it. */
+    fun accept(helper: Phone, sender: Phone): AcceptResult = helper.sos.accept(sender.mine!!.sosIdHex).also { test.runCurrent() }
 }
 
-/** A correctly signed offer from some other phone. */
-fun strangerOffer(seed: ByteArray = Primitives.randomBytes(32)): SosOfferFrame {
+/** A correctly signed offer from some other phone, made for the connection with [channel]. */
+fun signedOffer(channel: ByteArray, seed: ByteArray = Primitives.randomBytes(32), ageMs: Long = 0, round: Int = 0): SosOfferFrame {
     val key = Primitives.ed25519PublicKey(seed)
-    val id = Primitives.randomBytes(ID_BYTES)
-    val signed = SosOfferFrame.signedBytes(id, SosCategory.OTHER, "hi", key)
-    return SosOfferFrame(id, SosCategory.OTHER, "hi", 0, key, Primitives.ed25519Sign(seed, Domains.SOS_OFFER, signed))
+    val id = SosShared.idFor(key)
+    val signature = Primitives.ed25519Sign(seed, com.chmod777.itantra.crypto.Domains.SOS_OFFER, SosOfferFrame.signedBytes(id, round, "hi", key, channel))
+    return SosOfferFrame(id, round, "hi", ageMs, key, signature)
 }
 
 fun SosOfferFrame.idHex() = sosId.toHex()

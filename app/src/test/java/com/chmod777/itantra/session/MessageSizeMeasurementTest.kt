@@ -52,8 +52,8 @@ class MessageSizeMeasurementTest {
         val dtn = DtnNode(identity, contacts, store, clock, config)
         val delivered: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val core: NetworkingCore = NetworkingCore(
-            scope, dtn, config, clock, MetricsSink.NONE, emptyList(),
-            PeerCapabilities(1, PeerCapabilities.FLAG_DTN_RELAY),
+            scope, dtn, config, clock, MetricsSink.NONE, emptyList(), com.chmod777.itantra.crypto.NoiseStaticKey.generate(),
+            PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY),
         )
 
         init {

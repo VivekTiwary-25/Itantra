@@ -8,7 +8,8 @@ package com.chmod777.itantra.protocol
  */
 data class ProtocolConfig(
     // --- Protocol identity ---
-    val protocolMajor: Int = 1,
+    /** 2: SOS never hops, resume and code frames. Phones with another number refuse each other. */
+    val protocolMajor: Int = 2,
 
     // --- Link / GATT (spec §7, audit #7, §5 of IMPLEMENTATION_NOTES) ---
     val maxLinkFrameBytes: Int = 32 * 1024,
@@ -65,24 +66,8 @@ data class ProtocolConfig(
     /** Anti-entropy: each live session re-runs inventory at least this often, so refused or missed transfers retry. */
     val periodicInventoryRoundMs: Long = 30_000,
 
-    // --- SOS (spec §35, §39, §43, audit C/G) ---
-    val sosRssiSampleWindowMs: Long = 2_500,
-    val sosRssiStrongDbm: Int = -65,
-    val sosRssiMediumDbm: Int = -80,
-    val sosWave0Candidates: Int = 3,
-    val sosWave1Candidates: Int = 5,
-    val sosWave1StartMs: Long = 10_000,
-    val sosWave2StartMs: Long = 25_000,
-    val sosWave3StartMs: Long = 60_000,
-    val sosWave2HopLimit: Int = 2,
-    val sosWave3HopLimit: Int = 3,
-    val sosDiscoveryTtlMs: Long = 2 * 60_000L,
-    val activeSosIdleTimeoutMs: Long = 30 * 60_000L,
-    val sosRelayJitterMinMs: Long = 50,
-    val sosRelayJitterMaxMs: Long = 500,
+    // --- SOS. Who is asked and when lives in rules/PlanConfig. ---
     val maxSosRequestsPerPeerPerMinute: Int = 6,
-    val maxSosRelayFramesPerMinute: Int = 30,
-    val maxSosSeenFrames: Int = 1024,
     val sosChatTextMaxBytes: Int = 2 * 1024,
 
     // --- Benchmark ---
