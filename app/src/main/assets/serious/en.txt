@@ -1,0 +1,20 @@
+# English, and Indian words written in English letters. See SeriousWords.kt for how this is used.
+[strong]
+help me, help us, need help, save me, save us, please help, emergency, sos, mayday
+accident, bleeding, unconscious, not breathing, cant breathe, cannot breathe, can not breathe, stopped breathing
+heart attack, chest pain, stroke, snake bite, snakebite, bitten by a snake, poison*, electric shock, overdose
+on fire, fire broke out, house is burning, gas leak, drowning, landslide, earthquake, building collapsed, trapped
+attacked, attacking, kidnap*, he has a knife, he has a gun, stabbed, shot me, following me
+call an ambulance, call ambulance, send an ambulance, need an ambulance, call the police, call police
+going into labour, going into labor, water broke, seizure, wont wake up, not waking up, will not wake up, collapsed
+bachao, bachaao, bacha lo, madad karo, madad chahiye, help karo, khoon beh, saans nahi, saans nahin, behosh, aag lag
+saanp ne kaata, doob raha, doob rahi, ambulance bulao, police bulao, hosh nahi, vachva, bachav, kapathunga, kaapaathunga
+kaapadandi, kaapadi, rakshinchandi, kaapaadi, rakshikku, rakshikkane, sahayikku, banchao, bachan, sahajya karo, bacha
+[weak]
+help, hurry, urgent, urgently, come quickly, come fast, come now, come soon, immediately, danger, dangerous
+hospital, ambulance, doctor, police, medicine, blood, injured, injury, hurt, wound, pain, fainted, fell down, broken
+fire, smoke, flood, stuck, lost, scared, afraid, serious, critical, dying, die, baby coming, attack
+jaldi aao, jaldi, turant, khatra, madad, chot, dard, dawai, aspatal, khoon, aag, dar lag
+[calm]
+movie, film, serial, episode, news, drill, practice, rehearsal, exam, game, match, cricket, story, book
+yesterday, last week, last year, joke, joking, laughing, laughter, kidding, haha, lol, kal ki baat
