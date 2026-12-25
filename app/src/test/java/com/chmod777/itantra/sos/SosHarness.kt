@@ -31,6 +31,8 @@ import kotlinx.coroutines.test.runCurrent
 class MemorySosStore : SosStore {
     val headers = LinkedHashMap<String, SavedSos>()
     val lines = HashMap<String, MutableList<SosChatLine>>()
+    /** How often something was written to the phone's storage. */
+    var saves = 0
 
     override fun load() = headers.values.map {
         SavedSos(
@@ -40,6 +42,7 @@ class MemorySosStore : SosStore {
     }
 
     override fun save(sos: SavedSos) {
+        saves++
         headers[sos.sosIdHex] = SavedSos(
             sos.sosIdHex, sos.mine, sos.publicKey, sos.signingSeed?.copyOf(), sos.cancelSignature, sos.personKey, sos.words, sos.startedWallMs,
             sos.endedWallMs, sos.phase, sos.arrived, sos.verified, sos.resumeSecret, emptyList(),
@@ -66,6 +69,7 @@ class SosWorld(
     /** Block tags and passes also for SOS. Without them an SOS is shown at once. */
     private val withPeople: Boolean = false,
     private val passCheck: PassCheck = PassCheck(emptyList()),
+    private val metrics: MetricsSink = MetricsSink.NONE,
 ) {
     val clock = FakeClock()
     val phones = mutableListOf<Phone>()
@@ -105,6 +109,8 @@ class SosWorld(
         val sent = mutableListOf<Pair<String, ProtocolFrame>>()
         val events = mutableListOf<SosEvent>()
         val outOfRange = mutableSetOf<Phone>()
+        /** Signals an attacker sends out. The last signal heard under a short ID is the one that counts. */
+        val fakeSignals = mutableListOf<NearbyPhone>()
         var sessionKey = "key-$name-0"
         var shortId = newShortId(0)
         private var starts = 0
@@ -118,7 +124,7 @@ class SosWorld(
             scope = CoroutineScope(test.backgroundScope.coroutineContext + Job(test.backgroundScope.coroutineContext[Job]))
             tags = BlockTags(phoneId, blockSeed)
             people = PeopleManager(
-                scope, clock, MetricsSink.NONE, this, { identity }, { SosShared.bytes(shortId) }, contacts, blocks, tags,
+                scope, clock, metrics, this, { identity }, { SosShared.bytes(shortId) }, contacts, blocks, tags,
                 object : PassHolder {
                     override val pass get() = this@Phone.pass.pass
                     override fun sign(data: ByteArray) = this@Phone.pass.sign(data)
@@ -153,7 +159,7 @@ class SosWorld(
         override fun nearby() = phones.filter { hears(it) }.map {
             val signal = it.sos.signal.value
             NearbyPhone(it.shortId, it.signalDbm, it.receiving, signal.open, signal.help)
-        }
+        }.filter { real -> fakeSignals.none { it.shortIdHex == real.shortIdHex } } + fakeSignals
 
         override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
             wanted = connectTo
