@@ -85,6 +85,10 @@ class NetworkingCore(
     private val mutableSessions = MutableStateFlow<List<SessionInfo>>(emptyList())
     val sessions: StateFlow<List<SessionInfo>> = mutableSessions
 
+    /** The user is in a live session: what is said should leave at once. */
+    @Volatile var inLiveSession = false
+    private fun roundEveryMs() = if (inLiveSession) config.liveRoundIntervalMs else config.minInventoryRoundIntervalMs
+
     private var storeWatcher: Job? = null
 
     fun start() {
@@ -145,7 +149,7 @@ class NetworkingCore(
                 while (true) {
                     // A store change or the periodic anti-entropy timer, whichever comes first.
                     withTimeoutOrNull(config.periodicInventoryRoundMs) { rounds.receive() }
-                    while (!encounter.startRound()) delay(config.minInventoryRoundIntervalMs)
+                    while (!encounter.startRound(everyMs = roundEveryMs())) delay(roundEveryMs())
                 }
             } catch (e: LinkClosedException) {
                 // The link died under us: end this session cleanly so a new one can form.

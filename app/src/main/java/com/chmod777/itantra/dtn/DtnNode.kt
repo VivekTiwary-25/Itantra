@@ -7,10 +7,12 @@ import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.identity.TrustedContactStore
+import com.chmod777.itantra.live.LiveSignal
 import com.chmod777.itantra.protocol.AckStatus
 import com.chmod777.itantra.protocol.BundleAckFrame
 import com.chmod777.itantra.protocol.BundleFrame
 import com.chmod777.itantra.protocol.BundleSummary
+import com.chmod777.itantra.protocol.LiveTag
 import com.chmod777.itantra.protocol.Priority
 import com.chmod777.itantra.protocol.PrivateBundleV1
 import com.chmod777.itantra.protocol.ProtocolConfig
@@ -26,7 +28,9 @@ import kotlinx.coroutines.flow.SharedFlow
 /** Observable DTN events for the product UI, TTS boundary and metrics. Never carries relay plaintext. */
 sealed interface DtnEvent {
     /** This phone is the authenticated end recipient. The only path that may trigger TTS. */
-    data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact) : DtnEvent
+    data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact, val liveIdHex: String? = null, val directPeer: String? = null) : DtnEvent
+    /** Joining, leaving, or "still here". [directPeer] is the connection it came over, when it came from the writer's own phone. */
+    data class LiveSignalled(val from: TrustedContact, val liveIdHex: String, val signal: LiveSignal, val directPeer: String?) : DtnEvent
     data class OutgoingStateChanged(val message: OutgoingMessage) : DtnEvent
     data class BundleStored(val bundleKeyShort: String, val origin: BundleOrigin, val tokens: Int, val hopCount: Int) : DtnEvent
     data class BundleRemoved(val bundleKeyShort: String, val reason: String) : DtnEvent
@@ -94,10 +98,10 @@ class DtnNode(
      * Outgoing trusted-message pipeline (spec §50): resolve contact by node_id →
      * sign → seal → tag → bundle → persist BEFORE any transmission.
      */
-    fun createMessage(recipientNodeId: ByteArray, text: String, language: String, priority: Priority = Priority.NORMAL): OutgoingMessage {
+    fun createMessage(recipientNodeId: ByteArray, text: String, language: String, priority: Priority = Priority.NORMAL, live: LiveTag? = null): OutgoingMessage {
         val recipient = contacts.byNodeId(recipientNodeId)
             ?: throw IllegalArgumentException("Cannot securely identify this recipient.")
-        val created = crypto.createMessage(identity, recipient, text, language, priority, clock.wallMs())
+        val created = crypto.createMessage(identity, recipient, text, language, priority, clock.wallMs(), live)
         val now = clock.wallMs()
         val outgoing = OutgoingMessage(
             bundleId = created.bundle.bundleId,
@@ -120,6 +124,20 @@ class DtnNode(
         emit(DtnEvent.OutgoingStateChanged(outgoing))
         emit(DtnEvent.StoreChanged)
         return outgoing
+    }
+
+    /** Sent and forgotten: no receipt, not in any list, and gone from every phone after [lifetimeMs]. */
+    fun sendLiveSignal(recipientNodeId: ByteArray, live: LiveTag, lifetimeMs: Long) {
+        require(live.signal != LiveSignal.SAY)
+        val recipient = contacts.byNodeId(recipientNodeId) ?: return
+        val created = crypto.createMessage(identity, recipient, "", "und", Priority.NORMAL, clock.wallMs(), live, lifetimeMs)
+        synchronized(lock) {
+            store.transaction {
+                store.putBundle(newLocalBundle(created.bundle, Priority.NORMAL))
+                markSeen(created.bundle)
+            }
+        }
+        emit(DtnEvent.StoreChanged)
     }
 
     private fun newLocalBundle(bundle: PrivateBundleV1, priority: Priority) = StoredBundle(
@@ -213,7 +231,7 @@ class DtnNode(
         for (stored in store.allBundles()) {
             if (stored.origin != BundleOrigin.RELAY || stored.isExpired(clock) || store.tombstone(stored.bundle.bundleId) != null) continue
             if (crypto.matchDestination(identity, added, stored.bundle) == null) continue
-            ingestAsDestination(stored.bundle) { status, tombstones ->
+            ingestAsDestination(stored.bundle, directPeer = null) { status, tombstones ->
                 IngestResult(BundleAckFrame(stored.bundle.bundleId, stored.bundle.ciphertextHash, status), tombstones)
             }
         }
@@ -280,7 +298,7 @@ class DtnNode(
         }
 
         return when (frame.mode) {
-            WantMode.DESTINATION -> ingestAsDestination(bundle, ::ack)
+            WantMode.DESTINATION -> ingestAsDestination(bundle, budget.peerSessionKey.takeIf { frame.relayState.hopCount == 0 }, ::ack)
             WantMode.RELAY -> ingestAsRelay(bundle, frame, budget, storageKey, ::ack)
         }
     }
@@ -323,7 +341,7 @@ class DtnNode(
      * Recipient processing (spec §26 + audit #1/#3/#4). Seen/delivered state is
      * written only after every cryptographic and identity check succeeds.
      */
-    private fun ingestAsDestination(bundle: PrivateBundleV1, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
+    private fun ingestAsDestination(bundle: PrivateBundleV1, directPeer: String?, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
         val sender = crypto.matchDestination(identity, contacts.all(), bundle) ?: run {
             emit(DtnEvent.Rejected("destination tag does not match any trusted contact"))
             return ack(AckStatus.REJECTED, emptyList())
@@ -341,7 +359,11 @@ class DtnNode(
             // Any relay copy we may hold is now obsolete.
             store.bundlesById(bundle.bundleId).forEach { store.deleteBundle(it.storageKey) }
             when (opened) {
-                is OpenedPayload.Message -> acceptMessage(opened, bundle)
+                is OpenedPayload.Message -> {
+                    val live = opened.message.live
+                    if (live == null || live.signal == LiveSignal.SAY) acceptMessage(opened, bundle, directPeer)
+                    else emit(DtnEvent.LiveSignalled(opened.from, live.id.toHex(), live.signal, directPeer))
+                }
                 is OpenedPayload.Receipt -> acceptReceipt(opened)
             }
         }
@@ -349,7 +371,7 @@ class DtnNode(
         return ack(AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT, listOf(tombstone))
     }
 
-    private fun acceptMessage(opened: OpenedPayload.Message, bundle: PrivateBundleV1) {
+    private fun acceptMessage(opened: OpenedPayload.Message, bundle: PrivateBundleV1, directPeer: String?) {
         val message = opened.message
         if (store.delivered(message.innerMessageId) != null) return // Show / speak once (spec §26 step 6–8).
         val delivered = DeliveredMessage(
@@ -366,7 +388,7 @@ class DtnNode(
         val receipt = crypto.createReceipt(identity, opened.from, message, clock.wallMs())
         store.putBundle(newLocalBundle(receipt.bundle, receipt.bundle.priority))
         markSeen(receipt.bundle)
-        emit(DtnEvent.MessageDelivered(delivered, opened.from))
+        emit(DtnEvent.MessageDelivered(delivered, opened.from, message.live?.id?.toHex(), directPeer))
     }
 
     private fun acceptReceipt(opened: OpenedPayload.Receipt) {

@@ -3,9 +3,11 @@ package com.chmod777.itantra.dtn
 import com.chmod777.itantra.identity.ContactQrCodec
 import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.TrustedContact
+import com.chmod777.itantra.live.LiveSignal
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.AckStatus
 import com.chmod777.itantra.protocol.BundleAckFrame
+import com.chmod777.itantra.protocol.LiveTag
 import com.chmod777.itantra.protocol.Priority
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
@@ -16,6 +18,8 @@ import com.chmod777.itantra.session.FrameSink
 import com.chmod777.itantra.testing.FakeClock
 import com.chmod777.itantra.testing.InMemoryDtnStore
 import com.chmod777.itantra.testing.InMemoryTrustedContactStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +95,37 @@ class DtnScenarioTest {
         meet(vivek, rahul, rounds = 1)
         assertEquals(DeliveryState.DELIVERED, vivek.outgoingState(out.bundleId))
         assertNotNull(vivek.store.receipt(out.bundleId))
+    }
+
+    @Test
+    fun liveSignalsCrossARelayAndLeaveNothingBehind() = runBlocking {
+        val (vivek, relay, rahul) = trustedPair()
+        val events = mutableListOf<DtnEvent>()
+        val watching = launch(Dispatchers.Unconfined) { rahul.node.events.collect { events += it } }
+        val id = ByteArray(LiveTag.ID_BYTES) { 7 }
+        vivek.node.sendLiveSignal(rahul.identity.nodeId, LiveTag(id, LiveSignal.INVITE), 60_000)
+        vivek.node.createMessage(rahul.identity.nodeId, "come down", "en", live = LiveTag(id, LiveSignal.SAY))
+        meet(vivek, relay)
+        meet(relay, rahul)
+        val signal = events.filterIsInstance<DtnEvent.LiveSignalled>().single()
+        assertEquals("07".repeat(8), signal.liveIdHex)
+        assertEquals(LiveSignal.INVITE, signal.signal)
+        assertNull("it came through another phone", signal.directPeer)
+        val said = events.filterIsInstance<DtnEvent.MessageDelivered>().single()
+        assertEquals("07".repeat(8), said.liveIdHex)
+        // Only the words are kept as a message, and only they get a receipt.
+        assertEquals(listOf("come down"), rahul.delivered.map { it.text })
+        assertEquals(1, rahul.node.storedBundles().size)
+        assertEquals(1, vivek.node.outgoingMessages().size)
+
+        vivek.node.sendLiveSignal(rahul.identity.nodeId, LiveTag(id, LiveSignal.LEAVE), 60_000)
+        clock.elapsed += 61_000
+        meet(vivek, rahul)
+        assertEquals("a signal that is too old is not heard", 1, events.filterIsInstance<DtnEvent.LiveSignalled>().size)
+        vivek.node.sendLiveSignal(rahul.identity.nodeId, LiveTag(id, LiveSignal.LEAVE), 60_000)
+        meet(vivek, rahul)
+        assertEquals(vivek.sessionKey, events.filterIsInstance<DtnEvent.LiveSignalled>().last().directPeer)
+        watching.cancel()
     }
 
     @Test

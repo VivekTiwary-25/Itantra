@@ -29,14 +29,14 @@ class DtnEncounter(
 ) {
     private val budget = SessionBudget(peerSessionKey)
     private val peerPages = LinkedHashMap<Long, MutableList<BundleSummary>>()
-    private val inboundRounds = SlidingWindowLimiter(60_000, 12)
+    private val inboundRounds = SlidingWindowLimiter(60_000, config.maxInboundRoundsPerMinute)
     private var lastRoundStartMs = Long.MIN_VALUE / 2
     private var malformed = 0
 
     /** Sends our inventory. Rate-limited so store churn cannot flood a peer. */
-    suspend fun startRound(force: Boolean = false): Boolean {
+    suspend fun startRound(force: Boolean = false, everyMs: Long = config.minInventoryRoundIntervalMs): Boolean {
         val now = clock.elapsedMs()
-        if (!force && now - lastRoundStartMs < config.minInventoryRoundIntervalMs) return false
+        if (!force && now - lastRoundStartMs < everyMs) return false
         lastRoundStartMs = now
         val roundId = random.nextInt().toLong() and 0xFFFF_FFFFL
         val pages = node.inventory().chunked(config.inventoryPageSize).take(config.maxInventoryPages)

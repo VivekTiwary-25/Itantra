@@ -2,6 +2,7 @@ package com.chmod777.itantra.protocol
 
 import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
+import com.chmod777.itantra.live.LiveSignal
 import com.chmod777.itantra.protocol.cbor.CborCodec
 import com.chmod777.itantra.protocol.cbor.CborLimits
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
@@ -9,6 +10,7 @@ import com.chmod777.itantra.protocol.cbor.asMap
 import com.chmod777.itantra.protocol.cbor.bytes
 import com.chmod777.itantra.protocol.cbor.bytesUpTo
 import com.chmod777.itantra.protocol.cbor.cborMap
+import com.chmod777.itantra.protocol.cbor.has
 import com.chmod777.itantra.protocol.cbor.int
 import com.chmod777.itantra.protocol.cbor.requireOnlyKeys
 import com.chmod777.itantra.protocol.cbor.text
@@ -141,6 +143,11 @@ sealed interface SignedInner {
     fun encode(): ByteArray
 }
 
+/** Marks a message as part of a live session. Only [LiveSignal.SAY] carries words. It is sealed with the rest. */
+class LiveTag(val id: ByteArray, val signal: LiveSignal) {
+    companion object { const val ID_BYTES = 8 }
+}
+
 /** Private message payload (spec §17 + audit #3). */
 class PrivateMessageV1(
     val innerMessageId: ByteArray,
@@ -154,6 +161,7 @@ class PrivateMessageV1(
     override val bundleId: ByteArray,
     override val lifetimeMs: Long,
     override val priority: Priority,
+    val live: LiveTag? = null,
 ) : SignedInner {
     override val signerNodeId get() = senderNodeId
     override val addresseeNodeId get() = recipientNodeId
@@ -172,6 +180,10 @@ class PrivateMessageV1(
             put(10, bundleId)
             put(11, lifetimeMs)
             put(12, priority.wire)
+            live?.let {
+                put(13, it.id)
+                put(14, it.signal.wire)
+            }
         },
     )
 
@@ -182,22 +194,29 @@ class PrivateMessageV1(
         fun decode(bytes: ByteArray, config: ProtocolConfig): PrivateMessageV1 {
             val map = CborCodec.decode(
                 bytes,
-                CborLimits(maxInputBytes = config.privateTextMaxBytes + 512, maxDepth = 1, maxContainerItems = 12),
+                CborLimits(maxInputBytes = config.privateTextMaxBytes + 512, maxDepth = 1, maxContainerItems = 14),
             ).asMap()
-            map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+            val isLive = map.has(13)
+            if (isLive) map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) else map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
             map.uint(1, 1L..1L)
+            val live = if (!isLive) null else LiveTag(
+                map.bytes(13, LiveTag.ID_BYTES),
+                LiveSignal.fromWire(map.uint(14)) ?: throw MalformedInputException("unknown live signal"),
+            )
+            val signalOnly = live != null && live.signal != LiveSignal.SAY
             return PrivateMessageV1(
                 innerMessageId = map.bytes(2, ID_BYTES),
                 senderNodeId = map.bytes(3, ID_BYTES),
                 recipientNodeId = map.bytes(4, ID_BYTES),
                 senderSigningPublicKey = map.bytes(5, Primitives.KEY_BYTES),
                 language = map.text(6, MAX_LANGUAGE_BYTES, minBytes = 1),
-                text = map.text(7, config.privateTextMaxBytes, minBytes = 1),
+                text = if (signalOnly) map.text(7, 0, minBytes = 0) else map.text(7, config.privateTextMaxBytes, minBytes = 1),
                 createdTimeHintMs = map.uint(8),
                 deletionSecret = map.bytes(9, SECRET_BYTES),
                 bundleId = map.bytes(10, ID_BYTES),
                 lifetimeMs = map.uint(11),
                 priority = Priority.fromWire(map.uint(12)) ?: throw MalformedInputException("unknown priority"),
+                live = live,
             )
         }
     }

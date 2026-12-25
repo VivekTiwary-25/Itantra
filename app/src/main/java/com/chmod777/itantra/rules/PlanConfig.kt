@@ -128,6 +128,25 @@ data class PlanConfig(
     /** A new SOS waits this long, unseen and unheard, for the tag that tells whether it is blocked. */
     val blockTagWaitMs: Long = 2 * SECOND,
 
+    // --- Dictation ---
+    /** A silence this long ends a piece of speech: its text appears and listening goes on. */
+    val speechPauseMs: Long = 800,
+    /** Shorter noises are not speech. */
+    val speechStartMs: Long = 120,
+    /** Sound kept from before speech was noticed, so that the first word is whole. */
+    val speechLeadMs: Long = 300,
+    val speechPieceMaxMs: Long = 20 * SECOND,
+
+    // --- Live session ---
+    /** An invitation rings this long. */
+    val liveInviteMs: Long = 1 * MINUTE,
+    /** Each side says "still here" this often. */
+    val liveBeatMs: Long = 20 * SECOND,
+    /** Not heard for this long: the screen says "out of reach". */
+    val liveSilentMs: Long = 1 * MINUTE,
+    /** ...and after this long the session ends by itself. */
+    val liveEndMs: Long = 10 * MINUTE,
+
     // --- The 6-digit code ---
     /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */
     val maxCodeRunsPerSos: Int = 10,

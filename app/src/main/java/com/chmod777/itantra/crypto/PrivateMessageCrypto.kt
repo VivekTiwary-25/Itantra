@@ -2,8 +2,10 @@ package com.chmod777.itantra.crypto
 
 import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.TrustedContact
+import com.chmod777.itantra.live.LiveSignal
 import com.chmod777.itantra.protocol.DeliveryReceiptV1
 import com.chmod777.itantra.protocol.ID_BYTES
+import com.chmod777.itantra.protocol.LiveTag
 import com.chmod777.itantra.protocol.Priority
 import com.chmod777.itantra.protocol.PrivateBundleV1
 import com.chmod777.itantra.protocol.PrivateMessageV1
@@ -84,14 +86,16 @@ class PrivateMessageCrypto(private val config: ProtocolConfig = ProtocolConfig.D
         language: String,
         priority: Priority,
         nowWallMs: Long,
+        live: LiveTag? = null,
+        lifetime: Long = config.lifetimeMs(priority),
     ): CreatedBundle {
         val textBytes = text.toByteArray(Charsets.UTF_8).size
-        require(textBytes in 1..config.privateTextMaxBytes) { "text must be 1..${config.privateTextMaxBytes} UTF-8 bytes" }
+        if (live != null && live.signal != LiveSignal.SAY) require(textBytes == 0) { "a signal has no text" }
+        else require(textBytes in 1..config.privateTextMaxBytes) { "text must be 1..${config.privateTextMaxBytes} UTF-8 bytes" }
         require(language.toByteArray().size in 1..PrivateMessageV1.MAX_LANGUAGE_BYTES) { "invalid language code" }
         val bundleId = Primitives.randomBytes(ID_BYTES)
         val innerMessageId = Primitives.randomBytes(ID_BYTES)
         val deletionSecret = Primitives.randomBytes(SECRET_BYTES)
-        val lifetime = config.lifetimeMs(priority)
         val message = PrivateMessageV1(
             innerMessageId = innerMessageId,
             senderNodeId = sender.nodeId,
@@ -104,6 +108,7 @@ class PrivateMessageCrypto(private val config: ProtocolConfig = ProtocolConfig.D
             bundleId = bundleId,
             lifetimeMs = lifetime,
             priority = priority,
+            live = live,
         )
         return CreatedBundle(seal(sender, recipient, message), innerMessageId, deletionSecret, recipient.nodeId)
     }
