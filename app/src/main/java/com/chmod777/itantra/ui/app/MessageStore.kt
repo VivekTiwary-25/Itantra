@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import com.chmod777.itantra.crypto.shortHex
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.DtnEvent
+import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.toMessageDeliveryState
@@ -40,8 +41,9 @@ internal class MessageStore {
     /** Re-reads the database. */
     fun refresh() {
         val dtn = NetworkingRuntime.dtn
-        val names = NetworkingRuntime.database.all().associate { it.nodeId.toHex() to it.localName }
-        fun nameOf(nodeId: ByteArray): String = names[nodeId.toHex()] ?: nodeId.shortHex()
+        val contacts = NetworkingRuntime.database.all().associateBy { it.nodeId.toHex() }
+        fun nameOf(nodeId: ByteArray): String = contacts[nodeId.toHex()]?.localName ?: nodeId.shortHex()
+        fun verified(nodeId: ByteArray): Boolean? = contacts[nodeId.toHex()]?.let { it.trustMethod == TrustMethod.QR_VERIFIED }
 
         val read = AlertCenter.read.ids.value
 
@@ -52,6 +54,7 @@ internal class MessageStore {
                 direction = Direction.OUTGOING,
                 peer = nameOf(out.recipientNodeId),
                 peerNodeIdHex = out.recipientNodeId.toHex(),
+                peerVerified = verified(out.recipientNodeId),
                 body = out.text,
                 mode = MessageMode.NORMAL,
                 timestamp = out.createdWallMs,
@@ -67,6 +70,7 @@ internal class MessageStore {
                 direction = Direction.INCOMING,
                 peer = nameOf(inc.senderNodeId),
                 peerNodeIdHex = inc.senderNodeId.toHex(),
+                peerVerified = verified(inc.senderNodeId),
                 body = inc.text,
                 mode = MessageMode.NORMAL,
                 timestamp = inc.receivedWallMs,

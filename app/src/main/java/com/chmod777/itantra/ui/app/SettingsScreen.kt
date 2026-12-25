@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.identity.TrustedContact
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -65,11 +66,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 @Composable
 internal fun SettingsScreen(
     selfName: String,
-    selfFingerprint: String,
-    contactCode: String,
     contacts: List<TrustedContact>,
-    contactError: String? = null,
-    onDismissContactError: () -> Unit = {},
     on: Boolean,
     onTurnOn: (Boolean) -> Unit,
     receiving: SosReceiving,
@@ -80,6 +77,9 @@ internal fun SettingsScreen(
     onAddContact: () -> Unit,
     onRenameContact: (TrustedContact, String) -> Unit,
     onRemoveContact: (TrustedContact) -> Unit,
+    onBlockContact: (TrustedContact) -> Unit,
+    blockedCount: Int,
+    onBlocked: () -> Unit,
     onBack: () -> Unit,
     onReportProblem: () -> Unit,
     onShowIntro: () -> Unit,
@@ -91,6 +91,7 @@ internal fun SettingsScreen(
     var name by rememberSaveable(selfName) { mutableStateOf(selfName) }
     var renaming by remember { mutableStateOf<TrustedContact?>(null) }
     var removing by remember { mutableStateOf<TrustedContact?>(null) }
+    var blocking by remember { mutableStateOf<TrustedContact?>(null) }
     var sounding by remember { mutableStateOf<TrustedContact?>(null) }
 
     Column(
@@ -102,31 +103,14 @@ internal fun SettingsScreen(
             .imePadding()
     ) {
         TopBar(title = "You", onBack = onBack)
-        // Where the add-a-contact flow lands when it refuses. Until this was here, "they don't
-        // match -- nothing was saved" was written to a field no reachable screen displayed.
-        if (contactError != null) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                WarningStrip(contactError)
-                TextButton(onClick = onDismissContactError) {
-                    Text("DISMISS", color = Ink.gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
         ) {
-            QrBlock(contactCode)
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = { copyToClipboard(context, contactCode) }) {
-                    Text("COPY CODE", color = Ink.gold, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
+            PrimaryPill("Add someone", onClick = onAddContact)
+            Spacer(Modifier.height(22.dp))
             SectionLabel("Your name")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -154,22 +138,6 @@ internal fun SettingsScreen(
             Text("This is what your contacts see.", color = Ink.muted, fontSize = 13.sp)
 
             Spacer(Modifier.height(18.dp))
-            SectionLabel("Your fingerprint")
-            Text(
-                selfFingerprint,
-                color = Ink.body,
-                fontSize = 15.sp,
-                lineHeight = 24.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Text(
-                "Read this out when someone adds you, so they can check it matches.",
-                color = Ink.muted,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-
-            Spacer(Modifier.height(18.dp))
             SwitchRow("iTantra is on", "Off means no messages and no SOS, until you switch it on again.", on, onTurnOn)
 
             Spacer(Modifier.height(22.dp))
@@ -191,8 +159,7 @@ internal fun SettingsScreen(
             }
             if (contacts.isEmpty()) {
                 Text(
-                    "Nobody yet. You add a contact by scanning their code face to face — that is " +
-                        "the only way a message can reach them.",
+                    "Nobody yet. Scan someone's code, or ask someone nearby.",
                     color = Ink.muted,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -204,6 +171,7 @@ internal fun SettingsScreen(
                         contact = contact,
                         onRename = { renaming = contact },
                         onRemove = { removing = contact },
+                        onBlock = { blocking = contact },
                         onSound = { sounding = contact },
                     )
                 }
@@ -212,6 +180,8 @@ internal fun SettingsScreen(
             Spacer(Modifier.height(24.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
             LinkRow("Setup", "What Android has to allow, and what is still missing.", onSetup)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+            LinkRow("Blocked people", if (blockedCount == 0) "Nobody is blocked." else "$blockedCount blocked. You can undo it.", onBlocked)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
             LinkRow("Past SOS chats", "They are kept, and nobody can change them.", onSosHistory)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
@@ -268,34 +238,11 @@ internal fun SettingsScreen(
     sounding?.let { contact -> ContactSoundDialog(contact, onClose = { sounding = null }) }
 
     renaming?.let { contact ->
-        var newName by remember(contact) { mutableStateOf(contact.localName) }
-        AlertDialog(
-            onDismissRequest = { renaming = null },
-            containerColor = Ink.surfaceRaised,
-            title = { Text("Rename contact", color = Ink.text) },
-            text = {
-                BasicTextField(
-                    value = newName,
-                    onValueChange = { newName = it.take(32) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Ink.text, fontSize = 18.sp),
-                    cursorBrush = SolidColor(Ink.gold),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Ink.inset)
-                        .padding(14.dp)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onRenameContact(contact, newName); renaming = null }) {
-                    Text("Rename", color = Ink.gold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renaming = null }) { Text("Cancel", color = Ink.text) }
-            }
-        )
+        NameDialog("Rename contact", contact.localName, onDone = { onRenameContact(contact, it); renaming = null }, onCancel = { renaming = null })
+    }
+
+    blocking?.let { contact ->
+        BlockDialog(contact.localName, onBlock = { onBlockContact(contact); blocking = null }, onKeep = { blocking = null })
     }
 
     removing?.let { contact ->
@@ -308,8 +255,7 @@ internal fun SettingsScreen(
                     "You will not be able to send them anything new, and they disappear from " +
                         "your contacts. A message you already sent is sealed and on its way: " +
                         "removing them does not call it back, and they will still receive it. " +
-                        "Adding them again means meeting in person and comparing fingerprints " +
-                        "a second time.",
+                        "To write to each other again, one of you has to add the other again.",
                     color = Ink.body,
                     fontSize = 15.sp,
                     lineHeight = 21.sp
@@ -340,26 +286,7 @@ internal fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun QrBlock(code: String) {
-    val bitmap = remember(code) { if (code.isBlank()) null else qrBitmap(code) }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(Ink.surface)
-            .padding(vertical = 20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        if (bitmap == null) {
-            Text("No identity yet", color = Ink.quiet, fontSize = 15.sp)
-        } else {
-            Image(bitmap.asImageBitmap(), contentDescription = "This phone's iTantra code", Modifier.size(230.dp))
-        }
-    }
-}
-
-@Composable
-private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: () -> Unit, onSound: () -> Unit) {
+private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: () -> Unit, onBlock: () -> Unit, onSound: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -368,14 +295,8 @@ private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: 
         Column(Modifier.weight(1f)) {
             Text(contact.localName, color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(
-                // Four groups, not two. This list is where someone comes back to re-check who
-                // they trust, and two groups is a thin answer to "is this the same person".
-                contact.fingerprint.take(19),
-                color = Ink.quiet,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            val verified = contact.trustMethod == TrustMethod.QR_VERIFIED
+            Text(verifiedWord(verified), color = if (verified) Ink.gold else Ink.quiet, fontSize = 13.sp)
         }
         Box {
             Icon(
@@ -402,25 +323,14 @@ private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: 
                     onClick = { menuOpen = false; onRename() }
                 )
                 DropdownMenuItem(
+                    text = { Text("Block", color = Ink.sosLight) },
+                    onClick = { menuOpen = false; onBlock() }
+                )
+                DropdownMenuItem(
                     text = { Text("Remove", color = Ink.sosLight) },
                     onClick = { menuOpen = false; onRemove() }
                 )
             }
         }
     }
-}
-
-/** Same writer the Net Lab uses, so both screens show the same code in the same shape. */
-private fun qrBitmap(text: String, size: Int = 600): Bitmap {
-    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
-    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
-    for (x in 0 until size) for (y in 0 until size) {
-        bitmap.setPixel(x, y, if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
-    }
-    return bitmap
-}
-
-private fun copyToClipboard(context: Context, code: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText("iTantra contact code", code))
 }

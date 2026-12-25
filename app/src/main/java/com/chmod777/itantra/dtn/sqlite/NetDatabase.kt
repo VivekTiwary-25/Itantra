@@ -20,6 +20,8 @@ import com.chmod777.itantra.dtn.TombstoneRecord
 import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.identity.TrustedContactStore
+import com.chmod777.itantra.people.BlockStore
+import com.chmod777.itantra.people.BlockedPerson
 import com.chmod777.itantra.protocol.PrivateBundleV1
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.SosCategory
@@ -38,7 +40,7 @@ import com.chmod777.itantra.sos.SosWords
  * user's own inbox).
  */
 class NetDatabase(context: Context, private val config: ProtocolConfig, name: String = NAME) :
-    SQLiteOpenHelper(context, name, null, VERSION), DtnStore, TrustedContactStore, SosStore {
+    SQLiteOpenHelper(context, name, null, VERSION), DtnStore, TrustedContactStore, SosStore, BlockStore {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()
@@ -53,7 +55,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         db.execSQL(
             """CREATE TABLE contacts (node_id TEXT PRIMARY KEY, local_name TEXT NOT NULL, signing_pk BLOB NOT NULL,
                encryption_pk BLOB NOT NULL, fingerprint TEXT NOT NULL, key_epoch INTEGER NOT NULL, trust_method TEXT NOT NULL,
-               created_at INTEGER NOT NULL)""",
+               created_at INTEGER NOT NULL, block_tag TEXT, real_app INTEGER NOT NULL DEFAULT 0)""",
         )
         db.execSQL(
             """CREATE TABLE bundles (storage_key TEXT PRIMARY KEY, bundle_id TEXT NOT NULL, immutable_blob BLOB NOT NULL,
@@ -83,11 +85,24 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                verified_wall INTEGER NOT NULL)""",
         )
         createSosTables(db)
+        createBlocks(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createSosTables(db)
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE contacts ADD COLUMN block_tag TEXT")
+            db.execSQL("ALTER TABLE contacts ADD COLUMN real_app INTEGER NOT NULL DEFAULT 0")
+            createBlocks(db)
+        }
     }
+
+    /** The contact's own columns are empty for somebody known only by the tag of their phone. */
+    private fun createBlocks(db: SQLiteDatabase) = db.execSQL(
+        """CREATE TABLE blocks (id TEXT PRIMARY KEY, label TEXT NOT NULL, tag TEXT, was_contact INTEGER NOT NULL, since INTEGER NOT NULL,
+           node_id TEXT, local_name TEXT, signing_pk BLOB, encryption_pk BLOB, fingerprint TEXT, key_epoch INTEGER, trust_method TEXT,
+           created_at INTEGER, block_tag TEXT, real_app INTEGER)""",
+    )
 
     private fun createSosTables(db: SQLiteDatabase) {
         db.execSQL(
@@ -118,19 +133,23 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
     override fun upsert(contact: TrustedContact): Boolean {
         db.insertWithOnConflict(
             "contacts", null,
-            ContentValues().apply {
-                put("node_id", contact.nodeId.toHex())
-                put("local_name", contact.localName)
-                put("signing_pk", contact.signingPublicKey)
-                put("encryption_pk", contact.encryptionPublicKey)
-                put("fingerprint", contact.fingerprint)
-                put("key_epoch", contact.keyEpoch)
-                put("trust_method", contact.trustMethod.name)
-                put("created_at", contact.createdAtWallMs)
-            },
+            contactValues(contact),
             SQLiteDatabase.CONFLICT_REPLACE,
         )
         return true
+    }
+
+    private fun contactValues(contact: TrustedContact) = ContentValues().apply {
+        put("node_id", contact.nodeId.toHex())
+        put("local_name", contact.localName)
+        put("signing_pk", contact.signingPublicKey)
+        put("encryption_pk", contact.encryptionPublicKey)
+        put("fingerprint", contact.fingerprint)
+        put("key_epoch", contact.keyEpoch)
+        put("trust_method", contact.trustMethod.name)
+        put("created_at", contact.createdAtWallMs)
+        put("block_tag", contact.blockTagHex)
+        put("real_app", contact.realApp)
     }
 
     override fun rename(nodeId: ByteArray, localName: String): Boolean =
@@ -147,7 +166,36 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         keyEpoch = c.long("key_epoch"),
         trustMethod = TrustMethod.valueOf(c.str("trust_method")),
         createdAtWallMs = c.long("created_at"),
+        blockTagHex = c.strOrNull("block_tag"),
+        realApp = c.int("real_app") != 0,
     )
+
+    // ------------------------------------------------------------- blocks
+
+    override fun blocked(): List<BlockedPerson> = db.query("blocks", null, null, null, null, null, "since DESC").use { c ->
+        generateSequence {
+            if (!c.moveToNext()) null else BlockedPerson(
+                c.str("id"), c.str("label"), c.strOrNull("tag"), if (c.strOrNull("node_id") == null) null else contact(c), c.int("was_contact") != 0, c.long("since"),
+            )
+        }.toList()
+    }
+
+    override fun isBlocked(tagHex: String): Boolean =
+        db.rawQuery("SELECT 1 FROM blocks WHERE tag=? LIMIT 1", arrayOf(tagHex)).use { it.moveToFirst() }
+
+    override fun block(person: BlockedPerson) {
+        val values = person.contact?.let(::contactValues) ?: ContentValues()
+        values.put("id", person.id)
+        values.put("label", person.label)
+        values.put("tag", person.tagHex)
+        values.put("was_contact", person.wasContact)
+        values.put("since", person.sinceWallMs)
+        db.insertWithOnConflict("blocks", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    override fun unblock(id: String) {
+        db.delete("blocks", "id=?", arrayOf(id))
+    }
 
     // ------------------------------------------------------------- bundles
 
@@ -451,7 +499,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
 
     companion object {
         const val NAME = "itantra_net.db"
-        const val VERSION = 2
+        const val VERSION = 3
 
         private fun hexBytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         private fun Cursor.str(column: String): String = getString(getColumnIndexOrThrow(column))

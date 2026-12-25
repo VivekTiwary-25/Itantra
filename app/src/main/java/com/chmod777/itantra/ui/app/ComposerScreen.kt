@@ -352,8 +352,7 @@ private fun NoticeStrip(text: String, action: String, onAction: () -> Unit, modi
 }
 
 /**
- * The trusted contacts, by name. The first two fingerprint groups are there only to tell two
- * people with the same name apart; the full comparison belongs to the moment a contact is added.
+ * The contacts, by name, each with whether they were met in person.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -374,7 +373,7 @@ private fun TrustedContactSheet(
     ) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Text(
-                "Select trusted contact",
+                "Who is it for?",
                 color = Ink.text,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -382,7 +381,7 @@ private fun TrustedContactSheet(
             )
             if (contacts.isEmpty()) {
                 Text(
-                    "No trusted contacts yet. You add one by scanning their code, face to face.",
+                    "No contacts yet. Add someone from the You page.",
                     color = Ink.muted,
                     fontSize = 16.sp,
                     lineHeight = 23.sp,
@@ -408,7 +407,7 @@ private fun TrustedContactSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            contact.fingerprint.split(' ').take(2).joinToString(" "),
+                            verifiedWord(contact.verified),
                             color = Ink.quiet,
                             fontSize = 13.sp,
                             letterSpacing = 0.4.sp,

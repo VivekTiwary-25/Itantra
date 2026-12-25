@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.annotation.SuppressLint
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -21,6 +22,9 @@ import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.metrics.BenchmarkRunner
 import com.chmod777.itantra.metrics.JsonlMetricsRecorder
 import com.chmod777.itantra.metrics.ProbeService
+import com.chmod777.itantra.people.BlockTags
+import com.chmod777.itantra.people.PeopleManager
+import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.rules.RadioAction
 import com.chmod777.itantra.rules.RadioPlan
@@ -29,6 +33,7 @@ import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.NetworkingCore
 import com.chmod777.itantra.session.PeerCapabilities
 import com.chmod777.itantra.sos.SosManager
+import com.chmod777.itantra.sos.SosPeople
 import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.ble.BleLinkManager
@@ -70,6 +75,7 @@ class RadioSession(
     metrics: JsonlMetricsRecorder,
     private val dtn: DtnNode,
     private val sos: SosManager,
+    people: PeopleManager,
     staticKey: NoiseStaticKey,
 ) {
     // Radio-facing background work must never take the whole app down: a send on a dying link
@@ -86,7 +92,7 @@ class RadioSession(
     val benchmark = BenchmarkRunner(probes, metrics.file.parentFile!!, metrics.deviceLabel, metrics.runId)
 
     init {
-        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos), staticKey, capabilities())
+        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos, people), staticKey, capabilities())
     }
 
     suspend fun start() {
@@ -165,6 +171,10 @@ object NetworkingRuntime {
 
     lateinit var sos: SosManager
         private set
+    lateinit var people: PeopleManager
+        private set
+    lateinit var pass: PhonePass
+        private set
     private lateinit var app: Context
     private val radioLock = Mutex()
     /** Fresh every time the radio starts, except during an SOS, so that both sides find each other again. */
@@ -192,7 +202,13 @@ object NetworkingRuntime {
         val runId = "${System.currentTimeMillis()}-${Primitives.randomBytes(2).toHex()}"
         metrics = JsonlMetricsRecorder(benchDirectory, deviceLabel(), runId, clock)
         metrics.record("runtime_init", mapOf("sdk" to Build.VERSION.SDK_INT, "key_protection" to keyManager.wrappingKeySecurity))
-        sos = SosManager(scope, clock, config, metrics, radio, database).also { it.receiving = receiving.value }
+        pass = PhonePass(app)
+        val tags = BlockTags(phoneId(), keyManager.blockKeySeed())
+        people = PeopleManager(
+            scope, clock, metrics, radio, { mutableIdentity.value!! }, { mutableSession.value?.ble?.shortId ?: ByteArray(LinkFrame.SHORT_ID_BYTES) },
+            database, database, tags, pass, PassIssuers.check(),
+        )
+        sos = SosManager(scope, clock, config, metrics, radio, database, people = forSos(tags)).also { it.receiving = receiving.value }
         initialized = true
         ContextCompat.registerReceiver(
             app,
@@ -202,6 +218,7 @@ object NetworkingRuntime {
             IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_EXPORTED, // Sent by the Bluetooth app, which is not "the system" on every phone.
         )
+        scope.launch { people.wants.collect { applyNeeds() } }
         // Startup sweep re-bases bundle ages onto the current boot before anything routes (audit #8).
         sweepJob = scope.launch {
             while (isActive) {
@@ -209,6 +226,37 @@ object NetworkingRuntime {
                 delay(config.expirySweepIntervalMs)
             }
         }
+    }
+
+    /** Survives clearing the app's data and reinstalling it, but not a factory reset or another signing key. */
+    @SuppressLint("HardwareIds")
+    private fun phoneId(): ByteArray? = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)?.toByteArray()
+
+    private fun forSos(tags: BlockTags) = object : SosPeople {
+        override fun keyFor(channel: ByteArray) = tags.keyFor(channel)
+        override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray) = tags.tagFor(receiver, signature, channel)
+        override fun isBlocked(tagHex: String) = database.isBlocked(tagHex)
+        override fun isRealApp(sessionKey: String) = sessionKey in people.realAppSessions.value
+    }
+
+    /** False when that phone gave nothing to recognise it by: then only this one SOS is hidden. */
+    fun blockSos(sosIdHex: String): Boolean {
+        val tag = sos.incomingOffers.value.firstOrNull { it.sosIdHex == sosIdHex }?.personKey
+        sos.hideBlocked(sosIdHex)
+        if (tag == null) return false
+        people.blockPhone(tag)
+        sos.onBlocksChanged()
+        return true
+    }
+
+    fun blockContact(nodeIdHex: String) {
+        people.blockContact(nodeIdHex)
+        sos.onBlocksChanged()
+    }
+
+    fun unblock(id: String) {
+        people.unblock(id)
+        sos.onBlocksChanged()
     }
 
     fun renameSelf(displayName: String) {
@@ -256,10 +304,13 @@ object NetworkingRuntime {
             RadioAction.STOP -> stopSession()
             RadioAction.START -> {
                 if (sos.outgoing.value == null && !sos.helpingSomeone) staticKey = NoiseStaticKey.generate()
-                val session = RadioSession(app, scope, config, clock, metrics, dtn, sos, staticKey)
+                val session = RadioSession(app, scope, config, clock, metrics, dtn, sos, people, staticKey)
                 mutableSession.value = session
                 try {
                     session.start()
+                    applyNeeds()
+                    // The code on the screen names this phone's place in the air, which is new now.
+                    if (people.code.value != null) people.startShowing()
                     metrics.record("radio_on", emptyMap())
                 } catch (e: Exception) {
                     metrics.record("radio_start_failed", mapOf("cause" to e.message))
@@ -283,7 +334,17 @@ object NetworkingRuntime {
     private val radio = object : SosRadio {
         override fun nearby() = mutableSession.value?.ble?.nearby().orEmpty()
         override fun sessions() = mutableSession.value?.core?.sessionHandles().orEmpty()
-        override fun setNeeds(connectTo: Set<String>, keep: Set<String>) { mutableSession.value?.ble?.setNeeds(connectTo, keep) }
+        override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
+            sosNeeds = connectTo to keep
+            applyNeeds()
+        }
+    }
+
+    @Volatile private var sosNeeds = emptySet<String>() to emptySet<String>()
+
+    private fun applyNeeds() {
+        val (connectTo, keep) = sosNeeds
+        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value, keep)
     }
 
     private fun deviceLabel(): String = "${Build.MODEL.replace(' ', '_')}-${Primitives.randomBytes(2).toHex()}"

@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.RadioStatus
@@ -31,6 +32,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -61,13 +63,9 @@ sealed interface Route {
     data object Settings : Route
     data object QrScan : Route
 
-    /**
-     * The two steps of adding a contact. Both depend on a scanned capsule that is deliberately
-     * not saved anywhere, so if the activity is recreated here the flow restarts rather than
-     * resuming half-trusted.
-     */
-    data object FingerprintCheck : Route
-    data object AddContactName : Route
+    /** This phone's code, and the people nearby. */
+    data object AddPerson : Route
+    data object Blocked : Route
 
     /** The SOS this phone is asking for: searching, then the conversation. */
     data object SosActive : Route
@@ -129,8 +127,8 @@ private fun encodeRoute(route: Route): String = when (route) {
     Route.LegacyMain -> "legacy"
     Route.Settings -> "settings"
     Route.QrScan -> "scan"
-    Route.FingerprintCheck -> "fingerprint"
-    Route.AddContactName -> "name"
+    Route.AddPerson -> "add"
+    Route.Blocked -> "blocked"
     Route.SosHistory -> "soshistory"
     is Route.SosPast -> "sospast:" + route.sosIdHex
     Route.Setup -> "setup"
@@ -149,8 +147,8 @@ private fun decodeRoute(value: String): Route = when {
     value == "legacy" -> Route.LegacyMain
     value == "settings" -> Route.Settings
     value == "scan" -> Route.QrScan
-    value == "fingerprint" -> Route.FingerprintCheck
-    value == "name" -> Route.AddContactName
+    value == "add" -> Route.AddPerson
+    value == "blocked" -> Route.Blocked
     value == "soshistory" -> Route.SosHistory
     value.startsWith("sospast:") -> Route.SosPast(value.removePrefix("sospast:"))
     value == "setup" -> Route.Setup
@@ -193,6 +191,15 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
     val store = rememberMessageStore()
     val receiving by NetworkingRuntime.receiving.collectAsState()
     val outgoingSos = rememberOutgoingSos()
+    val people = NetworkingRuntime.people
+    val requests by people.requests.collectAsState()
+    val added by people.added.collectAsState()
+    // Someone was added here or from the other side: the lists are read again, and the camera has done its job.
+    LaunchedEffect(added) {
+        state.refreshContacts()
+        store.refresh()
+        if (added != null && stack.last() == Route.QrScan) stack.removeAt(stack.lastIndex)
+    }
     // On a fresh install the intro goes on top of Home rather than replacing it, so finishing
     // it is one pop and nothing else has to know it happened.
     LaunchedEffect(Unit) {
@@ -250,13 +257,6 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         }
     }
 
-    // Out of the add-a-contact flow and back to the list, however it ended.
-    fun backToSettings() {
-        while (stack.size > 1 && stack.last() != Route.Settings) stack.removeAt(stack.lastIndex)
-        if (stack.last() != Route.Settings) stack.add(Route.Settings)
-        state.refreshContacts()
-    }
-
     // Held here rather than in AppState: a name being typed on a card is not something the
     // engine should see until the card is finished.
     var introName by rememberSaveable { mutableStateOf("") }
@@ -266,10 +266,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         stack.add(route)
     }
     fun pop() {
-        // Hardware back used to leave a confirmed capsule armed behind it, while every screen's
-        // own back arrow cleared it. Nothing could reach a save in that state today, but the
-        // invariant "confirmed means the user is still in the flow" was only true by accident.
-        state.clearPendingContact()
+        if (stack.last() == Route.QrScan) people.stopScan()
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
     fun resetToMain() {
@@ -288,6 +285,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
             where == AlertCenter.OPEN_SOS_LIST -> Route.IncomingSos
             where == AlertCenter.OPEN_OWN_SOS -> Route.SosActive
             where == AlertCenter.OPEN_LOGS -> Route.Logs
+            where == AlertCenter.OPEN_REQUESTS -> Route.AddPerson
             where.startsWith(AlertCenter.OPEN_HELPING) -> Route.HelpingSos(where.removePrefix(AlertCenter.OPEN_HELPING))
             where.startsWith(AlertCenter.OPEN_PERSON) -> {
                 store.refresh()
@@ -304,6 +302,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
     // What is on the screen needs no card and no sound.
     val here = when (val route = stack.last()) {
         Route.IncomingSos -> AlertCenter.OnScreen.SosList
+        Route.AddPerson -> AlertCenter.OnScreen.Requests
         Route.SosActive -> outgoingSos?.let { AlertCenter.OnScreen.SosChat(it.sosIdHex) }
         is Route.HelpingSos -> AlertCenter.OnScreen.SosChat(route.sosIdHex)
         is Route.MessageDetail -> store.messages.firstOrNull { it.id == route.id }?.peerNodeIdHex?.let { AlertCenter.OnScreen.Person(it) }
@@ -366,6 +365,8 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 sosInProgress = outgoingSos != null,
                 incomingSosCount = incomingSos.count { it.isOpen && it.phase != IncomingSosPhase.DECLINED },
                 onOpenIncomingSos = { push(Route.IncomingSos) },
+                requestCount = requests.size,
+                onOpenRequests = { push(Route.AddPerson) },
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 captureError = state.captureError,
                 onCaptureErrorAction = ::captureErrorAction,
@@ -400,11 +401,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
 
             Route.Settings -> SettingsScreen(
                 selfName = state.selfName,
-                selfFingerprint = state.selfFingerprint,
-                contactCode = state.selfContactCode,
                 contacts = state.contacts,
-                contactError = state.contactError,
-                onDismissContactError = { state.contactError = null },
                 on = radio != RadioStatus.OFF_BY_USER,
                 onTurnOn = state::turnOn,
                 receiving = receiving,
@@ -412,13 +409,12 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onSetup = { push(Route.Setup) },
                 onSosHistory = { push(Route.SosHistory) },
                 onRenameSelf = state::renameSelf,
-                onAddContact = {
-                    state.clearPendingContact()
-                    state.contactError = null
-                    push(Route.QrScan)
-                },
+                onAddContact = { push(Route.AddPerson) },
                 onRenameContact = state::renameContact,
                 onRemoveContact = state::removeContact,
+                onBlockContact = state::blockContact,
+                blockedCount = NetworkingRuntime.database.blocked().size,
+                onBlocked = { push(Route.Blocked) },
                 onBack = ::pop,
                 onReportProblem = { push(Route.ReportProblem) },
                 onShowIntro = { push(Route.Onboarding) },
@@ -433,9 +429,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     state.markOnboardingSeen()
                     introName.takeIf { it.isNotBlank() }?.let(state::renameSelf)
                     resetToMain()
-                    state.clearPendingContact()
-                    stack.add(Route.Settings)
-                    stack.add(Route.QrScan)
+                    stack.add(Route.AddPerson)
                 },
                 onOpenQuickSettings = { openQuickSettings(context) },
                 onFinish = {
@@ -495,6 +489,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         onHoldStart = startListening,
                         onHoldEnd = { stopListening(SOS_CHAT, it) },
                         listening = listening,
+                        realApp = sos.helperRealApp,
                         actions = {
                             AskerActions(
                                 helperHere = sos.help == HelpState.HERE,
@@ -557,6 +552,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 },
                 onDecline = { offer -> state.declineSos(offer.sosIdHex) },
                 onOpen = { offer -> push(Route.HelpingSos(offer.sosIdHex)) },
+                onBlock = { offer -> NetworkingRuntime.blockSos(offer.sosIdHex).also { state.refreshContacts() } },
                 onBack = ::pop,
                 modifier = modifier
             )
@@ -580,6 +576,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         onHoldEnd = { stopListening(SOS_CHAT, it) },
                         listening = listening,
                         canWrite = offer.phase == IncomingSosPhase.ACTIVE,
+                        realApp = offer.realApp,
                         actions = {
                             HelperActions(
                                 offer = offer,
@@ -595,72 +592,61 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 }
             }
 
-            Route.QrScan -> QrScanScreen(
-                onBack = {
-                    state.clearPendingContact()
-                    pop()
-                },
-                // The screen hands up the raw payload; whether it is worth anything is decided
-                // in one place, by the state holder.
-                onCode = { payload -> if (state.onContactScanned(payload)) push(Route.FingerprintCheck) },
-                error = state.contactError,
-                modifier = modifier
-            )
-
-            Route.FingerprintCheck -> {
-                val capsule = state.pendingCapsule
-                if (capsule == null) {
-                    LaunchedEffect(Unit) { backToSettings() }
-                } else {
-                    FingerprintCheckScreen(
-                        fingerprint = capsule.fingerprint,
-                        onMatch = {
-                            state.confirmFingerprint()
-                            stack.add(Route.AddContactName)
-                        },
-                        onReject = {
-                            state.clearPendingContact()
-                            state.contactError =
-                                "Nothing was saved. If the codes do not match, the person on the " +
-                                    "other end is not who you think."
-                            backToSettings()
-                        },
-                        onBack = {
-                            state.clearPendingContact()
-                            pop()
-                        },
-                        modifier = modifier
-                    )
-                }
+            Route.QrScan -> {
+                val scan by people.scanState.collectAsState()
+                LaunchedEffect(Unit) { people.stopScan() }
+                QrScanScreen(
+                    onBack = ::pop,
+                    scan = scan,
+                    onCode = people::onScanned,
+                    onAgain = people::stopScan,
+                    modifier = modifier
+                )
             }
 
-            Route.AddContactName -> {
-                val capsule = state.pendingCapsule
-                // Reached only through a confirmed comparison. If either half is missing -- a
-                // recreation, or any path that skipped the check -- there is nothing to save.
-                if (capsule == null || !state.fingerprintConfirmed) {
-                    LaunchedEffect(Unit) {
-                        state.clearPendingContact()
-                        backToSettings()
-                    }
-                } else {
-                    AddContactNameScreen(
-                        nameHint = capsule.displayNameHint,
-                        fingerprint = capsule.fingerprint,
-                        error = state.contactError,
-                        onBack = {
-                            state.clearPendingContact()
-                            backToSettings()
-                        },
-                        onSave = { name ->
-                            // Only a real save goes back to the list. A refusal leaves the
-                            // person here with the reason, rather than returning them to a
-                            // contact list that quietly does not contain their contact.
-                            if (state.saveTrustedContact(name)) backToSettings()
-                        },
-                        modifier = modifier
-                    )
-                }
+            Route.AddPerson -> {
+                val code by people.code.collectAsState()
+                val nearby by people.nearby.collectAsState()
+                AddPersonScreen(
+                    code = code,
+                    radio = radio,
+                    onFixRadio = state::fixRadio,
+                    requests = requests,
+                    onAccept = { people.accept(it.id) },
+                    onDecline = { people.decline(it.id) },
+                    onBlock = {
+                        people.blockRequest(it.id)
+                        NetworkingRuntime.sos.onBlocksChanged()
+                    },
+                    nearby = nearby,
+                    onAsk = { people.ask(it.shortIdHex) },
+                    onScan = { push(Route.QrScan) },
+                    onVisible = { visible ->
+                        if (visible) {
+                            people.startShowing()
+                            people.startLooking()
+                        } else {
+                            people.stopShowing()
+                            people.stopLooking()
+                        }
+                    },
+                    onBack = ::pop,
+                    modifier = modifier
+                )
+            }
+
+            Route.Blocked -> {
+                var blocked by remember { mutableStateOf(NetworkingRuntime.database.blocked()) }
+                BlockedScreen(
+                    blocked = blocked,
+                    onUnblock = {
+                        NetworkingRuntime.unblock(it.id)
+                        blocked = NetworkingRuntime.database.blocked()
+                        state.refreshContacts()
+                    },
+                    onBack = ::pop,
+                    modifier = modifier
+                )
             }
 
             Route.HandsFree -> HandsFreeScreen(
@@ -735,6 +721,21 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     )
                 }
             }
+        }
+        added?.let { person ->
+            AddedCard(
+                added = person,
+                onUndo = people::undoAdded,
+                onRename = { name ->
+                    state.contacts.firstOrNull { it.nodeId.toHex() == person.nodeIdHex }?.let { state.renameContact(it, name) }
+                },
+                onRemoveOlder = { older ->
+                    state.contacts.firstOrNull { it.nodeId.toHex() == older.nodeIdHex }?.let(state::removeContact)
+                    people.addedSeen()
+                },
+                onClose = people::addedSeen,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }

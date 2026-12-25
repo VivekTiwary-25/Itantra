@@ -199,7 +199,7 @@ class PeopleManager(
             return@locked
         }
         scan = Scan(code, person, clock.elapsedMs())
-        mutableScan.value = ScanState.Trying(person.displayNameHint, slow = false)
+        mutableScan.value = ScanState.Trying(nameOf(person), slow = false)
         askAboutCode()
     }
 
@@ -367,7 +367,7 @@ class PeopleManager(
     // ------------------------------------------------------------------ contacts
 
     private fun contact(person: IdentityCapsuleV1, scanned: Boolean, tagHex: String?, realApp: Boolean): TrustedContact =
-        TrustedContact.fromVerifiedCapsule(person, "", clock.wallMs(), if (scanned) TrustMethod.QR_VERIFIED else TrustMethod.NEARBY, tagHex, realApp)
+        TrustedContact.fromVerifiedCapsule(person, nameOf(person), clock.wallMs(), if (scanned) TrustMethod.QR_VERIFIED else TrustMethod.NEARBY, tagHex, realApp)
 
     private fun add(person: IdentityCapsuleV1, scanned: Boolean, tagHex: String?, handle: SessionHandle?) {
         val known = contacts.byNodeId(person.nodeId)
@@ -408,6 +408,13 @@ class PeopleManager(
         val contact = contacts.byNodeId(bytes(nodeIdHex)) ?: return@locked
         blocks.block(BlockedPerson(nodeIdHex, contact.localName, contact.blockTagHex, contact, wasContact = true, clock.wallMs()))
         contacts.remove(contact.nodeId)
+    }
+
+    /** Whoever sent an SOS. All that is known of them is [tagHex], unless they are a contact. */
+    fun blockPhone(tagHex: String) = locked {
+        val contact = contacts.all().firstOrNull { it.blockTagHex == tagHex }
+        blocks.block(BlockedPerson(contact?.nodeId?.toHex() ?: tagHex, contact?.localName ?: "Someone who sent an SOS", tagHex, contact, wasContact = contact != null, clock.wallMs()))
+        contact?.let { contacts.remove(it.nodeId) }
     }
 
     fun unblock(id: String) = locked {
@@ -465,7 +472,7 @@ class PeopleManager(
         if (!looking) return
         val first = handle.peerSessionKey !in names
         if (!frame.looking) names.remove(handle.peerSessionKey) else {
-            names[handle.peerSessionKey] = frame.name
+            names[handle.peerSessionKey] = safePersonName(frame.name).ifEmpty { "Someone" }
             // They opened the page after me, and do not know my name yet.
             if (first) send(handle, PersonNearbyFrame(true, identity().displayNameHint))
         }
@@ -542,7 +549,7 @@ class PeopleManager(
                     scan = null
                     mutableScan.value = ScanState.Failed(ScanState.Why.NOT_REACHED)
                 }
-                now - it.sinceMs >= plan.personSlowMs -> mutableScan.value = ScanState.Trying(it.person.displayNameHint, slow = true)
+                now - it.sinceMs >= plan.personSlowMs -> mutableScan.value = ScanState.Trying(nameOf(it.person), slow = true)
             }
         }
         askAboutCode()
@@ -584,9 +591,11 @@ class PeopleManager(
     }
 
     private fun request(id: String, r: Request): PersonRequest {
-        val name = r.person.displayNameHint.ifEmpty { "Someone" }
+        val name = nameOf(r.person)
         return PersonRequest(id, name, r.sessionKey in realApps, contacts.all().any { it.localName.equals(name, ignoreCase = true) })
     }
+
+    private fun nameOf(person: IdentityCapsuleV1) = safePersonName(person.displayNameHint).ifEmpty { "Someone" }
 
     private fun closest(heard: List<Pair<String, Int?>>) = heard.sortedByDescending { it.second ?: -200 }.take(plan.personNearbyLinks).map { it.first }
 

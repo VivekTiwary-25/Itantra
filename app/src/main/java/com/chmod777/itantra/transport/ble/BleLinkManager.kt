@@ -87,6 +87,9 @@ class BleLinkManager(
     /** When a peer was last connected, so that in a crowd everyone gets a turn. */
     private val lastVisitMs = ConcurrentHashMap<String, Long>()
 
+    /** This phone's own short ID as it is in the air now. It changes from time to time. */
+    val shortId: ByteArray get() = localShortId
+
     @Volatile private var localShortId = Primitives.randomBytes(LinkFrame.SHORT_ID_BYTES)
     @Volatile private var lastRotationMs = clock.elapsedMs()
     @Volatile private var receiving = SosReceiving.NORMAL

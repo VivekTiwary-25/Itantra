@@ -6,8 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.service.NetworkingRuntime
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -34,7 +36,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) opening = intent.getStringExtra(AlertCenter.EXTRA_OPEN)
         // Opens the networking store and identity before any screen reads them.
         ItantraNetwork.init(this)
-        enableEdgeToEdge()
+        // The app is always dark, so the clock and battery must be light, whatever the phone's own theme.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         setContent {
             // No Scaffold: every screen applies its own status-bar, navigation-bar and IME
             // padding, and the Scaffold was adding the same insets a second time. With the

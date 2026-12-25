@@ -207,7 +207,7 @@ private fun ContactsSection(refresh: Int) {
         // comparison step and no own-code check that held with a null identity, so it was a second,
         // ungated way into the same contacts table. Contacts are added in Settings, where the
         // fingerprint has to be compared first. This list stays so the lab can still show who is trusted.
-        Text("Add a contact from Settings, where the fingerprint is checked first.")
+        Text("Add someone from the You page.")
         contacts.forEach { Mono("${it.localName}  ${it.fingerprint}") }
     }
 }

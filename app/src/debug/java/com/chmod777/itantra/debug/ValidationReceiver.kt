@@ -114,6 +114,21 @@ class ValidationReceiver : BroadcastReceiver() {
                 NetworkingRuntime.sos.markHelperHere()
                 write(context, "sos_here", emptyMap())
             }
+            "sos_block" -> write(context, "sos_blocked", mapOf("for_good" to NetworkingRuntime.blockSos(NetworkingRuntime.sos.incomingOffers.value.first { it.isOpen }.sosIdHex)))
+            // Adding people without a camera: the code is read here and given to the other phone.
+            "person_show" -> {
+                NetworkingRuntime.people.startShowing()
+                write(context, "person_code", mapOf("code" to NetworkingRuntime.people.code.value))
+            }
+            "person_hide" -> NetworkingRuntime.people.stopShowing()
+            "person_scan" -> NetworkingRuntime.people.onScanned(intent.getStringExtra("code")!!)
+            "person_look" -> if (intent.getBooleanExtra("on", true)) NetworkingRuntime.people.startLooking() else NetworkingRuntime.people.stopLooking()
+            "person_ask" -> NetworkingRuntime.people.nearby.value.first().let { NetworkingRuntime.people.ask(it.shortIdHex) }
+            "person_accept" -> NetworkingRuntime.people.requests.value.first().let { NetworkingRuntime.people.accept(it.id) }
+            "person_undo" -> NetworkingRuntime.people.undoAdded()
+            "person_block" -> NetworkingRuntime.blockContact(NetworkingRuntime.database.all().first { it.localName == intent.getStringExtra("name") }.nodeId.toHex())
+            "person_unblock" -> NetworkingRuntime.database.blocked().forEach { NetworkingRuntime.unblock(it.id) }
+            "rename" -> NetworkingRuntime.renameSelf(intent.getStringExtra("name")!!)
             "sos_cancel" -> {
                 NetworkingRuntime.sos.cancelSos()
                 write(context, "sos_cancelled", emptyMap())
@@ -216,6 +231,12 @@ class ValidationReceiver : BroadcastReceiver() {
                 "delivered" to NetworkingRuntime.dtn.deliveredMessages().size,
                 "bundles" to NetworkingRuntime.dtn.storedBundles().joinToString(";") { "${it.storageKey.take(8)}:${it.origin}:t=${it.copyTokens}" },
                 "contacts" to NetworkingRuntime.database.all().joinToString(";") { it.localName },
+                "people" to NetworkingRuntime.database.all().joinToString(";") { "${it.localName}:${it.trustMethod}:tag=${it.blockTagHex != null}" },
+                "blocked" to NetworkingRuntime.database.blocked().size,
+                "requests" to NetworkingRuntime.people.requests.value.joinToString(";") { it.name },
+                "nearby" to NetworkingRuntime.people.nearby.value.joinToString(";") { "${it.name}:${it.asked}" },
+                "scan" to NetworkingRuntime.people.scanState.value,
+                "real_apps" to NetworkingRuntime.people.realAppSessions.value.size,
                 "sos_out" to NetworkingRuntime.sos.outgoing.value?.let { "${it.help}:asked=${it.askedCount}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}:declined=${it.declinedCount}" },
                 "sos_in" to NetworkingRuntime.sos.incomingOffers.value.joinToString(";") { "${it.phase}:${it.help}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}" },
             ),

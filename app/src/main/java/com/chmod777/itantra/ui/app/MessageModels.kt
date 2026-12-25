@@ -33,6 +33,8 @@ internal data class UiMessage(
     val peer: String?,
     /** The other end's node id, so a reply can be addressed to the person who wrote it. */
     val peerNodeIdHex: String? = null,
+    /** Whether [peer] was scanned face to face. Null when they are no longer a contact. */
+    val peerVerified: Boolean? = null,
     val body: String,
     val mode: MessageMode,
     /** Wall clock, milliseconds: created for a sent message, received for an arriving one. */

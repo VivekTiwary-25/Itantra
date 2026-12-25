@@ -296,6 +296,8 @@ internal fun SosChatScreen(
     modifier: Modifier = Modifier,
     /** False once it is over. The chat stays readable for ever. */
     canWrite: Boolean = true,
+    /** Null when there is nothing to say about it. */
+    realApp: Boolean? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val verified = trust == SosTrustState.NEARBY_DEVICE_VERIFIED
@@ -309,7 +311,7 @@ internal fun SosChatScreen(
     ) {
         TopBar(title = title, onBack = onBack)
         if (canWrite) Text(
-            if (verified) "Checked in person" else trust?.label ?: "Connected · not yet checked",
+            (if (verified) "Checked in person" else trust?.label ?: "Connected · not yet checked") + if (realApp == false) " · $APP_NOT_VERIFIED" else "",
             color = if (verified) Ink.gold else Ink.muted,
             fontSize = 14.sp,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
@@ -414,7 +416,7 @@ private fun ActionRow(content: @Composable RowScope.() -> Unit) = Row(
 )
 
 @Composable
-private fun SmallPill(label: String, color: Color, contentColor: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SmallPill(label: String, color: Color, contentColor: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
             .height(48.dp)
@@ -496,12 +498,15 @@ internal fun IncomingSosScreen(
     onAccept: (IncomingSos) -> String?,
     onDecline: (IncomingSos) -> Unit,
     onOpen: (IncomingSos) -> Unit,
+    /** False when only this one SOS could be hidden. */
+    onBlock: (IncomingSos) -> Boolean,
     onHistory: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val open = offers.filter { it.isOpen }
     var problem by remember { mutableStateOf<String?>(null) }
+    var blocking by remember { mutableStateOf<IncomingSos?>(null) }
     var isMuted by remember(muted) { mutableStateOf(muted) }
     Column(
         modifier
@@ -524,7 +529,7 @@ internal fun IncomingSosScreen(
                 )
             }
             items(open, key = { it.sosIdHex }) { offer ->
-                OfferCard(offer, onAccept = { problem = onAccept(offer) }, onDecline = { onDecline(offer) }, onOpen = { onOpen(offer) })
+                OfferCard(offer, onAccept = { problem = onAccept(offer) }, onDecline = { onDecline(offer) }, onOpen = { onOpen(offer) }, onBlock = { blocking = offer })
             }
         }
         ActionRow {
@@ -535,10 +540,20 @@ internal fun IncomingSosScreen(
             SmallPill("Past chats", Ink.surfaceRaised, Ink.text, onHistory, Modifier.weight(1f))
         }
     }
+    blocking?.let { offer ->
+        BlockDialog(
+            "this person",
+            onBlock = {
+                problem = if (onBlock(offer)) null else "This SOS is hidden. Their phone gave nothing to recognise it by, so a new SOS from them can still appear."
+                blocking = null
+            },
+            onKeep = { blocking = null }
+        )
+    }
 }
 
 @Composable
-private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () -> Unit, onOpen: () -> Unit) {
+private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () -> Unit, onOpen: () -> Unit, onBlock: () -> Unit) {
     val active = offer.phase == IncomingSos.Phase.ACTIVE
     val now by produceState(SystemClock.elapsedRealtime()) {
         while (true) {
@@ -584,6 +599,7 @@ private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () ->
             color = Ink.muted,
             fontSize = 13.sp
         )
+        if (!offer.realApp) Text(APP_NOT_VERIFIED, color = Ink.quiet, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
         if (offer.couldNotReach) Meta("Your answer did not reach their phone. You can try again.", Ink.sosLight)
         when (offer.phase) {
             IncomingSos.Phase.OFFERED, IncomingSos.Phase.DECLINED -> if (offer.canAccept) {
@@ -597,6 +613,7 @@ private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () ->
             IncomingSos.Phase.ACTIVE -> Meta("Open the conversation", Ink.gold)
             IncomingSos.Phase.ENDED, IncomingSos.Phase.LOST -> Unit
         }
+        if (!active) TextButton(onClick = onBlock, modifier = Modifier.align(Alignment.End)) { Text("Block", color = Ink.quiet, fontSize = 14.sp) }
     }
 }
 

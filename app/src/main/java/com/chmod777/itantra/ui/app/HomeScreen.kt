@@ -96,6 +96,9 @@ internal fun HomeScreen(
     /** How many people nearby are asking for help right now. */
     incomingSosCount: Int = 0,
     onOpenIncomingSos: () -> Unit = {},
+    /** Strangers who asked to message this phone. */
+    requestCount: Int = 0,
+    onOpenRequests: () -> Unit = {},
     /** Long-press on the wordmark. Null in a release build, where there is nothing to open. */
     onDeveloper: (() -> Unit)? = null,
     /** Why the last take produced nothing, or null. */
@@ -202,6 +205,10 @@ internal fun HomeScreen(
 
         if (incomingSosCount > 0) {
             IncomingSosStrip(count = incomingSosCount, onClick = onOpenIncomingSos)
+            Spacer(Modifier.height(14.dp))
+        }
+        if (requestCount > 0) {
+            RequestsStrip(requestCount, onOpenRequests)
             Spacer(Modifier.height(14.dp))
         }
         RadioStrip(radio, onFix = onFixRadio, modifier = Modifier.fillMaxWidth())

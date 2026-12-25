@@ -5,6 +5,8 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import com.chmod777.itantra.crypto.Primitives
+import com.chmod777.itantra.people.ownPersonName
 import com.chmod777.itantra.protocol.cbor.CborCodec
 import com.chmod777.itantra.protocol.cbor.CborLimits
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
@@ -49,10 +51,7 @@ class KeyManager(context: Context) {
         if (!file.exists()) return null
         val key = wrappingKey(create = false) ?: return null
         return try {
-            val envelope = CborCodec.decode(file.readBytes(), CborLimits(maxInputBytes = 512, maxDepth = 1, maxContainerItems = 3)).asMap()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, envelope.bytes(2, 12)))
-            val plain = CborCodec.decode(cipher.doFinal(envelope.bytesUpTo(3, 400)), CborLimits(maxInputBytes = 400, maxDepth = 1, maxContainerItems = 4)).asMap()
+            val plain = CborCodec.decode(open(file, key), CborLimits(maxInputBytes = 400, maxDepth = 1, maxContainerItems = 4)).asMap()
             LocalIdentity(
                 signingSeed = plain.bytes(1, 32),
                 encryptionPrivateKey = plain.bytes(2, 32),
@@ -67,10 +66,22 @@ class KeyManager(context: Context) {
         }
     }
 
+    /**
+     * The long-term key that block tags are made for. It is not the identity: changing that must not
+     * undo blocks. If it can no longer be read, the blocks made with it are lost, and a new one starts.
+     */
+    fun blockKeySeed(): ByteArray {
+        val seedFile = File(file.parentFile, "block_v1.bin")
+        if (seedFile.exists()) {
+            runCatching { open(seedFile, wrappingKey(create = false)!!) }.getOrNull()?.takeIf { it.size == 32 }?.let { return it }
+        }
+        return Primitives.randomBytes(32).also { seal(it.copyOf(), seedFile) }
+    }
+
     /** Persists a new display name hint without changing keys. */
     fun rename(identity: LocalIdentity, displayName: String): LocalIdentity {
         val (seed, x) = identity.exportPrivateMaterial()
-        val renamed = LocalIdentity(seed, x, identity.keyEpoch, displayName.take(32))
+        val renamed = LocalIdentity(seed, x, identity.keyEpoch, ownPersonName(displayName))
         save(renamed)
         seed.fill(0)
         x.fill(0)
@@ -89,6 +100,18 @@ class KeyManager(context: Context) {
         )
         seed.fill(0)
         x.fill(0)
+        seal(plain, file)
+    }
+
+    private fun open(file: File, key: SecretKey): ByteArray {
+        val envelope = CborCodec.decode(file.readBytes(), CborLimits(maxInputBytes = 512, maxDepth = 1, maxContainerItems = 3)).asMap()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, envelope.bytes(2, 12)))
+        return cipher.doFinal(envelope.bytesUpTo(3, 400))
+    }
+
+    /** Writes [plain] encrypted, and wipes it. */
+    private fun seal(plain: ByteArray, file: File) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, wrappingKey(create = true))
         val envelope = CborCodec.encode(

@@ -7,7 +7,6 @@ import com.chmod777.itantra.identity.ContactQrCodec
 import com.chmod777.itantra.identity.IdentityCapsuleV1
 import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.SignedCapsule
-import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.identity.TrustedContactStore
 import com.chmod777.itantra.protocol.ProtocolConfig
@@ -15,8 +14,8 @@ import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.testing.FakeClock
 import com.chmod777.itantra.testing.InMemoryDtnStore
 import com.chmod777.itantra.testing.InMemoryTrustedContactStore
-import com.chmod777.itantra.ui.app.mayPersistScannedContact
-import com.chmod777.itantra.ui.app.safeContactName
+import com.chmod777.itantra.people.ownPersonName
+import com.chmod777.itantra.people.safePersonName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -25,36 +24,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * The trust path: what actually has to be true before a stranger's keys are written to the
- * contacts table.
- *
- * WHAT THESE TESTS CANNOT DO, STATED UP FRONT.
- *
- * The confirmation gate lives in one place only: `AppState.saveTrustedContact`, which refuses
- * unless `pendingCapsule != null && fingerprintConfirmed`. `AppState` is constructed with a
- * `Context`, a `CoroutineScope` and seven Compose `MutableState`s, reads SharedPreferences in
- * its constructor and calls `refreshContacts()` from its `init` block, so a JVM unit test
- * cannot build one. The guard is therefore NOT covered here, and no test in this file should be
- * read as covering it.
- *
- * What is proved instead is the shape of the hole around it: every step between a scanned code
- * and a persisted row is reachable from the JVM, none of them requires or records a fingerprint
- * comparison, and the only thing standing between the two is that in-memory boolean. The
- * smallest honest production change that would make the guard testable is to lift the predicate
- * out of the state holder as a pure, package-internal function, e.g. in AppState.kt:
- *
- *     internal fun mayPersistScannedContact(capsule: IdentityCapsuleV1?, confirmed: Boolean) =
- *         capsule != null && confirmed
- *
- * and have `saveTrustedContact` call it. That is one function and one call site, changes no
- * behaviour, and would let this file assert the refusal against the real code instead of
- * describing it in a comment.
- *
- * The integrator took that up: mayPersistScannedContact exists, saveTrustedContact calls it,
- * and the last group of tests in this file asserts it. The rest of the caveat still stands --
- * the navigation and recreation behaviour is Compose-level and is not covered here.
- */
+/** What a card may contain, and what happens to contacts. Adding people is tested in `people/PeopleManagerTest`. */
 class ContactTrustTest {
 
     private val config = ProtocolConfig.DEFAULT
@@ -99,24 +69,6 @@ class ContactTrustTest {
         assertEquals(them.displayNameHint, capsule.displayNameHint)
         // Still nothing in the store, and still nothing that says anyone compared anything.
         assertTrue(store.all().isEmpty())
-    }
-
-    @Test
-    fun `a verified capsule carries no record that a fingerprint was ever compared`() {
-        // This is the finding, as a test. `fromVerifiedCapsule` takes a capsule and a name and
-        // nothing else: there is no confirmation token, no "compared by a human" flag, and
-        // TrustMethod.QR_VERIFIED is stamped unconditionally. Any caller that holds a verified
-        // capsule can mint a fully trusted contact. The gate is outside this type, which is why
-        // a second caller (ui/lab/NetworkLabActivity.kt:249) could skip it without the data
-        // model noticing.
-        val capsule = ContactQrCodec.decodeAndVerify(code(them))
-        val contact = TrustedContact.fromVerifiedCapsule(capsule, "Rahul", 0)
-        assertEquals(TrustMethod.QR_VERIFIED, contact.trustMethod)
-        assertEquals(1, TrustMethod.entries.size)
-
-        val store = InMemoryTrustedContactStore()
-        assertTrue(store.upsert(contact))
-        assertEquals(1, store.all().size)
     }
 
     // ---- the code the user compares against is the code that gets saved ---------------
@@ -212,43 +164,6 @@ class ContactTrustTest {
     // ---- the name inside a scanned code ------------------------------------------------
 
     @Test
-    fun `a hostile display name survives the whole flow into the saved row`() {
-        // AddContactNameScreen pre-fills the field with the scanned hint and Save is one tap, so
-        // this is what gets stored unless the user retypes it. `.take(32)` only runs on keystrokes,
-        // and fromVerifiedCapsule caps nothing -- while renameContact/renameSelf both cap at 32.
-        val hostile = "Vivek‮\nVERIFIED \u0000‫"
-        val capsule = ContactQrCodec.decodeAndVerify(code(them, hostile))
-        assertEquals(hostile, capsule.displayNameHint)
-
-        val saved = TrustedContact.fromVerifiedCapsule(capsule, capsule.displayNameHint, 0)
-        assertTrue(saved.localName.contains('\n'))
-        assertTrue(saved.localName.contains('‮'))
-        assertTrue(saved.localName.contains('\u0000'))
-
-        // Length is bounded only by the capsule's 64-byte field, which is twice the 32 the
-        // rename dialog enforces.
-        val long = "x".repeat(IdentityCapsuleV1.MAX_DISPLAY_NAME_BYTES)
-        val longSaved = TrustedContact.fromVerifiedCapsule(
-            ContactQrCodec.decodeAndVerify(code(them, long)),
-            long,
-            0,
-        )
-        assertEquals(64, longSaved.localName.length)
-        assertTrue(longSaved.localName.length > 32)
-    }
-
-    @Test
-    fun `a whitespace display name saves a contact with no visible name`() {
-        // fromVerifiedCapsule trims the typed name but not the hint it falls back to, so a code
-        // whose name is three spaces produces a row that renders as an empty label in Settings
-        // and in the recipient picker. "Contact" is only reached when the hint is exactly empty.
-        val blank = ContactQrCodec.decodeAndVerify(code(them, "   "))
-        assertEquals("   ", TrustedContact.fromVerifiedCapsule(blank, "", 0).localName)
-        val empty = ContactQrCodec.decodeAndVerify(code(them, ""))
-        assertEquals("Contact", TrustedContact.fromVerifiedCapsule(empty, "", 0).localName)
-    }
-
-    @Test
     fun `a code that is not an iTantra code, or is too long, is refused before anything else`() {
         val store: TrustedContactStore = NoWritesStore()
         listOf(
@@ -313,42 +228,17 @@ class ContactTrustTest {
         assertTrue(store.all().isEmpty())
     }
 
-    // ---- the guard itself, now that it can be reached from a JVM test --------------------
-    //
-    // The audit that produced this file could not test AppState.saveTrustedContact: AppState
-    // wants a Context, a scope and seven Compose states. It proposed pulling the predicate out
-    // instead of restating it in a test, which is what mayPersistScannedContact is. These are
-    // the tests that proposal was for.
-
-    @Test
-    fun `a scanned contact may not be persisted without a confirmed fingerprint`() {
-        val capsule = them.capsule()
-        assertFalse(mayPersistScannedContact(capsule, fingerprintConfirmed = false))
-    }
-
-    @Test
-    fun `a confirmation with no capsule persists nothing`() {
-        assertFalse(mayPersistScannedContact(null, fingerprintConfirmed = true))
-        assertFalse(mayPersistScannedContact(null, fingerprintConfirmed = false))
-    }
-
-    @Test
-    fun `both halves together are the only way through`() {
-        val capsule = them.capsule()
-        assertTrue(mayPersistScannedContact(capsule, fingerprintConfirmed = true))
-    }
-
     // ---- the name that arrives inside someone else's code --------------------------------
 
     @Test
     fun `a scanned name cannot be longer than every other name in the app`() {
-        assertEquals(32, safeContactName("x".repeat(64)).length)
+        assertEquals(32, safePersonName("x".repeat(64)).length)
     }
 
     @Test
     fun `a scanned name cannot fake a second line of interface`() {
         val forged = "Yash\n4f2a 9c71 b0d3 6e88"
-        val cleaned = safeContactName(forged)
+        val cleaned = safePersonName(forged)
         assertFalse(cleaned.contains("\n"))
         assertEquals("Yash 4f2a 9c71 b0d3 6e88", cleaned)
     }
@@ -356,19 +246,30 @@ class ContactTrustTest {
     @Test
     fun `a scanned name cannot reverse how the row reads`() {
         // U+202E flips everything after it; the row would read as a different name entirely.
-        val cleaned = safeContactName("Yash\u202Ehsay")
+        val cleaned = safePersonName("Yash\u202Ehsay")
         assertFalse(cleaned.any { it == '\u202E' })
         assertEquals("Yashhsay", cleaned)
     }
 
     @Test
     fun `a whitespace-only scanned name does not save an invisible contact`() {
-        assertEquals("", safeContactName("   \u0000 "))
+        assertEquals("", safePersonName("   \u0000 "))
+    }
+
+    @Test
+    fun `my own name always fits on my card, in every script`() {
+        val hindi = "\u0935\u093F\u0935\u0947\u0915".repeat(7)
+        val own = ownPersonName(hindi)
+        assertTrue(own.toByteArray().size <= IdentityCapsuleV1.MAX_DISPLAY_NAME_BYTES)
+        assertTrue(hindi.startsWith(own) && own.length >= 20)
+        val emoji = ownPersonName("\uD83D\uDE00".repeat(20))
+        assertFalse("half a letter is left", emoji.last().isHighSurrogate())
+        LocalIdentity.generate(own).signedCapsule()
     }
 
     @Test
     fun `an ordinary name survives untouched`() {
-        assertEquals("Trisha", safeContactName("  Trisha  "))
-        assertEquals("\u0935\u093F\u0935\u0947\u0915", safeContactName("\u0935\u093F\u0935\u0947\u0915"))
+        assertEquals("Trisha", safePersonName("  Trisha  "))
+        assertEquals("\u0935\u093F\u0935\u0947\u0915", safePersonName("\u0935\u093F\u0935\u0947\u0915"))
     }
 }

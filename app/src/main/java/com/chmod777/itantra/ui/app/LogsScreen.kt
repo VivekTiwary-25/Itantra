@@ -157,15 +157,21 @@ private fun LogRow(message: UiMessage, now: Long, onClick: () -> Unit) {
                     )
                     Spacer(Modifier.width(5.dp))
                 }
-                Text(
-                    message.title(),
-                    color = Ink.text,
-                    fontSize = 17.sp,
-                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        message.title(),
+                        color = Ink.text,
+                        fontSize = 17.sp,
+                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    message.peerVerified?.let {
+                        Spacer(Modifier.width(8.dp))
+                        Text(verifiedWord(it), color = if (it) Ink.gold else Ink.quiet, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
                 Spacer(Modifier.width(10.dp))
                 Text(
                     relativeTime(message.timestamp, now),

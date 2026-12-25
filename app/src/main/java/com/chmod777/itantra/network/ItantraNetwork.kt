@@ -6,6 +6,7 @@ import com.chmod777.itantra.crypto.shortHex
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.DeliveryState
 import com.chmod777.itantra.dtn.DtnEvent
+import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.rules.RadioStatus
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.service.NetworkingRuntime
@@ -18,7 +19,7 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
 
 /** A trusted contact the product may address. Selection is by node ID, never by name. */
-data class RecipientOption(val nodeIdHex: String, val name: String, val fingerprint: String)
+data class RecipientOption(val nodeIdHex: String, val name: String, /** Scanned face to face. */ val verified: Boolean)
 
 /**
  * Product-level networking API (execution spec §8.2). The app shell talks only to
@@ -48,7 +49,7 @@ object ItantraNetwork {
     fun refresh() = NetworkingRuntime.refreshRadio()
 
     fun recipients(): List<RecipientOption> =
-        NetworkingRuntime.database.all().map { RecipientOption(it.nodeId.toHex(), it.localName, it.fingerprint) }
+        NetworkingRuntime.database.all().map { RecipientOption(it.nodeId.toHex(), it.localName, it.trustMethod == TrustMethod.QR_VERIFIED) }
 
     /**
      * Persists a signed, encrypted bundle for [recipientNodeIdHex] (spec §50). Returns

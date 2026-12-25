@@ -42,10 +42,10 @@ import com.chmod777.itantra.failureMessage
 import com.chmod777.itantra.legacyAcknowledgedState
 import com.chmod777.itantra.matchesAcknowledgement
 import com.chmod777.itantra.crypto.toHex
-import com.chmod777.itantra.identity.ContactQrCodec
-import com.chmod777.itantra.identity.IdentityCapsuleV1
 import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.TrustedContact
+import com.chmod777.itantra.people.ownPersonName
+import com.chmod777.itantra.people.safePersonName
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.network.RecipientOption
 import com.chmod777.itantra.protocol.SosCategory
@@ -391,117 +391,34 @@ internal class AppState(
 
     // ---- trust: adding, naming and removing contacts ---------------------------------
 
-    /**
-     * A scanned code that has verified its own signature but has NOT been trusted.
-     *
-     * It is deliberately not saveable. If the activity is recreated half way through the flow
-     * the capsule is gone and the user starts again, which is the right side to fail on: the
-     * whole point of the fingerprint step is that a person compared two screens, and nothing
-     * carried across a restart can show that they did.
-     */
-    var pendingCapsule by mutableStateOf<IdentityCapsuleV1?>(null)
-        private set
-
-    /** Set only by [confirmFingerprint], which is only called by a tap on THESE MATCH. */
-    var fingerprintConfirmed by mutableStateOf(false)
-        private set
-
-    /** Why the last scan was refused, in the words the user sees. */
-    var contactError by mutableStateOf<String?>(null)
-
     var contacts by mutableStateOf(emptyList<TrustedContact>())
         private set
 
     val selfIdentity: LocalIdentity? get() = NetworkingRuntime.identity.value
     val selfName: String get() = selfIdentity?.displayNameHint.orEmpty()
-    val selfFingerprint: String get() = selfIdentity?.fingerprint.orEmpty()
-
-    /** The ITANTRA1: code behind this phone's QR, or empty before the identity is loaded. */
-    val selfContactCode: String
-        get() = selfIdentity?.let { runCatching { ContactQrCodec.encode(it.signedCapsule()) }.getOrNull() }.orEmpty()
-
     fun refreshContacts() {
         contacts = runCatching { NetworkingRuntime.database.all() }.getOrDefault(contacts)
         refreshRecipients()
     }
 
     fun renameSelf(name: String) {
-        val trimmed = name.trim().take(32)
+        val trimmed = ownPersonName(name)
         if (trimmed.isEmpty()) return
         NetworkingRuntime.renameSelf(trimmed)
     }
 
     fun setReceiving(choice: SosReceiving) = NetworkingRuntime.setReceiving(choice)
 
-    /**
-     * Takes the payload of a scanned QR. Verifies the capsule's own signature and refuses this
-     * phone's own code; everything else is left for the person to decide by comparing
-     * fingerprints. Returns true when there is something to compare.
-     */
-    fun onContactScanned(payload: String): Boolean {
-        clearPendingContact()
-        val capsule = try {
-            ContactQrCodec.decodeAndVerify(payload)
-        } catch (e: Throwable) {
-            contactError = "That code could not be read. ${e.message.orEmpty()}".trim()
-            return false
-        }
-        val ownNodeId = selfIdentity?.nodeId
-        if (ownNodeId == null) {
-            // contentEquals(null) is false, so without this an unknown identity would let the
-            // phone trust its own code. Refusing is the only safe reading of "I don't know who
-            // I am yet".
-            contactError = "This phone has no identity yet. Open it again in a moment."
-            return false
-        }
-        if (capsule.nodeId.contentEquals(ownNodeId)) {
-            contactError = "That is this phone's own code."
-            return false
-        }
-        pendingCapsule = capsule
-        return true
-    }
-
-    /** The one place the fingerprint comparison is recorded, and only a real tap calls it. */
-    fun confirmFingerprint() {
-        if (pendingCapsule != null) fingerprintConfirmed = true
-    }
-
-    fun clearPendingContact() {
-        pendingCapsule = null
-        fingerprintConfirmed = false
-    }
-
-    /**
-     * Writes the contact. Refuses unless a capsule is pending *and* its fingerprint was
-     * confirmed, so no path that skips the comparison can reach the database. Returns false
-     * when it refused; the caller must not navigate as though it had saved.
-     */
-    fun saveTrustedContact(localName: String): Boolean {
-        val capsule = pendingCapsule
-        if (!mayPersistScannedContact(capsule, fingerprintConfirmed) || capsule == null) {
-            contactError = "Nothing was saved: the codes were never compared."
-            clearPendingContact()
-            return false
-        }
-        val saved = runCatching {
-            NetworkingRuntime.database.upsert(
-                TrustedContact.fromVerifiedCapsule(capsule, safeContactName(localName), System.currentTimeMillis())
-            )
-        }.getOrDefault(false)
-        clearPendingContact()
-        if (!saved) {
-            contactError = "That contact could not be saved. Nothing was written."
-            return false
-        }
-        refreshContacts()
-        return true
-    }
-
     fun renameContact(contact: TrustedContact, name: String) {
-        val trimmed = safeContactName(name)
+        val trimmed = safePersonName(name)
         if (trimmed.isEmpty()) return
         runCatching { NetworkingRuntime.database.rename(contact.nodeId, trimmed) }
+        refreshContacts()
+    }
+
+    fun blockContact(contact: TrustedContact) {
+        NetworkingRuntime.blockContact(contact.nodeId.toHex())
+        if (selectedRecipientHex == contact.nodeId.toHex()) selectedRecipientHex = null
         refreshContacts()
     }
 
@@ -572,42 +489,6 @@ internal class AppState(
         const val KEY_LANGUAGE = "message_language"
     }
 }
-
-/**
- * The one predicate that decides whether a scanned contact may be written, pulled out so it can
- * be asserted in a unit test. [AppState] itself cannot be built in a JVM test — it wants a
- * Context, a scope and seven Compose states — so without this the most important rule in the
- * app was provable only by reading it.
- */
-internal fun mayPersistScannedContact(capsule: IdentityCapsuleV1?, fingerprintConfirmed: Boolean): Boolean =
-    capsule != null && fingerprintConfirmed
-
-/**
- * A name from a scanned code is chosen by whoever made that code, and the capsule allows 64
- * bytes of anything that is valid UTF-8. The rest of the app caps names at 32, so without this
- * a scanned name was the one way to get a longer one in — along with newlines, which make a
- * contact row tall enough to forge a second line of interface, and bidirectional overrides,
- * which reverse how the row reads.
- *
- * Control characters and the bidi overrides go, runs of whitespace collapse, and the result is
- * cut to the same 32 characters as everywhere else.
- */
-internal fun safeContactName(name: String): String = name
-    .filterNot { it in BIDI_OVERRIDES }
-    // A control character becomes a space rather than disappearing, so a name that tried to
-    // break across two lines reads as the one run of words it really is.
-    .map { if (it.code < 0x20 || it.code == 0x7F) ' ' else it }
-    .joinToString("")
-    .replace(WHITESPACE_RUN, " ")
-    .trim()
-    .take(32)
-
-private val BIDI_OVERRIDES = charArrayOf(
-    '\u200E', '\u200F', '\u202A', '\u202B', '\u202C', '\u202D', '\u202E',
-    '\u2066', '\u2067', '\u2068', '\u2069',
-).toSet()
-
-private val WHITESPACE_RUN = Regex("\\s+")
 
 /** LocalContext is usually the Activity, but it arrives wrapped often enough to be worth this. */
 internal tailrec fun Context.findActivity(): Activity? = when (this) {

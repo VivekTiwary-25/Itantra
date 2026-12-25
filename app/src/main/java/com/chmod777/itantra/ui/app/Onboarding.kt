@@ -152,7 +152,7 @@ internal fun OnboardingFlow(
                         2 -> CardText(
                             index,
                             "Add your first contact",
-                            "Scan a QR code face to face. Only people you add can message you, and only you can read what they send."
+                            "One of you scans the other, and that adds both. Only people you add can message you, and only you can read what they send."
                         )
                         else -> CardText(
                             index,

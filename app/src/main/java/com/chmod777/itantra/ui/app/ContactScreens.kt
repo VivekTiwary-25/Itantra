@@ -56,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.chmod777.itantra.people.ScanState
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
@@ -68,8 +69,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 internal fun QrScanScreen(
     onBack: () -> Unit,
+    scan: ScanState,
     onCode: (String) -> Unit,
-    error: String? = null,
+    onAgain: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -87,19 +89,14 @@ internal fun QrScanScreen(
     }
     LaunchedEffect(Unit) { if (!granted) permission.launch(Manifest.permission.CAMERA) }
 
-    // One code per visit to this screen: a scanner that keeps firing while the next screen
-    // animates in would push the same contact through the flow twice.
-    var taken by remember { mutableStateOf(false) }
     val onDecoded: (String) -> Unit = { payload ->
-        if (!taken) {
-            taken = true
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            onCode(payload)
-        }
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onCode(payload)
     }
 
     Box(modifier.fillMaxSize().background(Ink.deep)) {
-        if (granted) {
+        // The camera reads one code. After that this screen says what becomes of it.
+        if (granted && scan == ScanState.Idle) {
             CameraPreview(onDecoded = onDecoded)
             // Keeps the header and caption legible over a bright camera scene.
             Box(
@@ -120,32 +117,34 @@ internal fun QrScanScreen(
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            TopBar(title = "Add trusted contact", onBack = onBack)
+            TopBar(title = "Scan their code", onBack = onBack)
             Spacer(Modifier.weight(1f))
             Viewfinder(Modifier.size(250.dp))
             Spacer(Modifier.height(28.dp))
-            Text(
-                if (granted || !asked) "Scan their iTantra code" else "Camera access is needed to scan",
-                color = Ink.text,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium
-            )
+            val (title, about) = when (scan) {
+                is ScanState.Trying ->
+                    if (scan.slow) "Still adding ${scan.name}…" to "Bluetooth is slow just now. Stay close to each other, it keeps trying."
+                    else "Adding ${scan.name}…" to "Both of you will see it when it is done."
+                is ScanState.Failed -> when (scan.why) {
+                    ScanState.Why.NOT_A_CODE -> "That is not an iTantra code" to "Ask them to open Add someone, and scan the code there."
+                    ScanState.Why.OWN_CODE -> "That is your own code" to "Scan the code on the other phone."
+                    ScanState.Why.OLD_OR_USED -> "That code was used or is too old" to "Their screen shows a fresh one. Scan that."
+                    ScanState.Why.NOT_REACHED -> "Their phone was not reached" to "Nobody was added. Check that Bluetooth is on for both phones, and try again."
+                }
+                ScanState.Idle ->
+                    if (granted || !asked) "Scan their iTantra code" to "They find it under Add someone"
+                    else "Camera access is needed to scan" to "Or let them scan your code instead"
+            }
+            Text(title, color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
             Spacer(Modifier.height(6.dp))
-            Text(
-                "Hold the phone steady over the code on their Settings screen",
-                color = Ink.muted,
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp)
-            )
+            Text(about, color = Ink.muted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 32.dp))
             if (!granted && asked) {
                 TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }) {
                     Text("Allow camera", color = Ink.gold, fontSize = 16.sp)
                 }
             }
-            if (error != null) {
-                Spacer(Modifier.height(20.dp))
-                WarningStrip(error, Modifier.padding(horizontal = 20.dp))
+            if (scan is ScanState.Failed) {
+                TextButton(onClick = onAgain) { Text("Scan again", color = Ink.gold, fontSize = 16.sp) }
             }
             Spacer(Modifier.weight(1.3f))
         }
@@ -195,162 +194,6 @@ private fun Viewfinder(modifier: Modifier) {
         corner(max, 0f, -1f, 1f)
         corner(0f, max, 1f, -1f)
         corner(max, max, -1f, -1f)
-    }
-}
-
-/**
- * The step between scanning and saving. Nothing has been written yet and nothing will be unless
- * THESE MATCH is tapped.
- *
- * The whole fingerprint is shown, all eight groups. It is already a truncation — SHA-256 cut to
- * 16 bytes — and shortening it further is the one change on this screen that would genuinely
- * weaken it: forging a key that matches four groups is around 2^64 work, against 2^128 for
- * eight. It is two lines on screen either way.
- */
-@Composable
-internal fun FingerprintCheckScreen(
-    fingerprint: String,
-    onMatch: () -> Unit,
-    onReject: () -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(Ink.night)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        TopBar(title = "Check this is really them", onBack = onBack)
-        Column(Modifier.padding(horizontal = 24.dp)) {
-            Spacer(Modifier.height(8.dp))
-            // The name in a scanned code is chosen by whoever made it. Putting it here as
-            // "Vivek's code shows" would lend a forged code the authority of a familiar name at
-            // the exact moment the user is deciding whether to believe it. It appears on the
-            // next screen instead, in an editable field labelled as what *you* call them.
-            Text("Their code shows", color = Ink.muted, fontSize = 15.sp)
-            Spacer(Modifier.height(14.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Ink.inset)
-                    .padding(horizontal = 20.dp, vertical = 22.dp)
-            ) {
-                Text(
-                    fingerprint,
-                    color = Ink.text,
-                    fontSize = 22.sp,
-                    lineHeight = 34.sp,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 1.sp
-                )
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "Ask them to open Settings and read their own fingerprint out loud. " +
-                    "Every group must match.",
-                color = Ink.body,
-                fontSize = 15.sp,
-                lineHeight = 22.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "If even one group is different, someone else is on the other end. Nothing is " +
-                    "saved until you say they match.",
-                color = Ink.muted,
-                fontSize = 14.sp,
-                lineHeight = 20.sp
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        PrimaryPill(
-            label = "These match",
-            onClick = onMatch,
-            modifier = Modifier.padding(horizontal = 20.dp)
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            TextButton(onClick = onReject) {
-                Text("They don't match", color = Ink.sosLight, fontSize = 16.sp)
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
-/** The last step: what to call them on this phone. Reached only after the codes were compared. */
-@Composable
-internal fun AddContactNameScreen(
-    nameHint: String,
-    fingerprint: String,
-    onBack: () -> Unit,
-    onSave: (String) -> Unit,
-    error: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    var name by rememberSaveable(nameHint) { mutableStateOf(nameHint) }
-    // One save per visit: a second tap lands after the capsule has been cleared, which would
-    // report "the codes were never compared" about a contact that was in fact just saved.
-    var saving by remember { mutableStateOf(false) }
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(Ink.night)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-    ) {
-        TopBar(title = "Name this contact", onBack = onBack)
-        Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("What should this phone call them?", color = Ink.muted, fontSize = 15.sp)
-            Spacer(Modifier.height(14.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Ink.surface)
-                    .padding(horizontal = 18.dp, vertical = 18.dp)
-            ) {
-                BasicTextField(
-                    value = name,
-                    onValueChange = { name = it.take(32) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = Ink.text, fontSize = 20.sp),
-                    cursorBrush = SolidColor(Ink.gold),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (name.isEmpty()) Text("Their name", color = Ink.quiet, fontSize = 20.sp)
-                        inner()
-                    }
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("Checked fingerprint", color = Ink.muted, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                fingerprint,
-                color = Ink.quiet,
-                fontSize = 14.sp,
-                lineHeight = 22.sp,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        if (error != null) {
-            WarningStrip(error, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-        }
-        PrimaryPill(
-            label = "Save contact",
-            enabled = name.isNotBlank() && !saving,
-            onClick = {
-                saving = true
-                onSave(name.trim())
-            },
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
-        )
     }
 }
 

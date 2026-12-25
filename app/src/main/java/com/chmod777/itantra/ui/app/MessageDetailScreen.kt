@@ -73,6 +73,7 @@ internal fun MessageDetailScreen(
                 append(detailTime(message.timestamp, now))
                 if (message.sosResponse == SosResponse.ACCEPTED) append("  ·  You accepted")
             }
+            message.peerVerified?.let { Text(verifiedWord(it), color = if (it) Ink.gold else Ink.muted, fontSize = 14.sp) }
             Text(meta, color = Ink.quiet, fontSize = 14.sp)
             message.delivery?.let { delivery ->
                 Spacer(Modifier.height(6.dp))

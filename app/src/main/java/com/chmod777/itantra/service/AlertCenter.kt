@@ -26,13 +26,17 @@ import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.rules.Tone
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.SosEvent
+import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.ui.app.CaptureSession
+import com.chmod777.itantra.ui.app.verifiedWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -65,12 +69,14 @@ object AlertCenter {
                 OnScreen.SosList -> onSosSeen()
                 is OnScreen.Person -> onPersonSeen(value.nodeIdHex)
                 is OnScreen.SosChat -> notifications().cancel(value.sosIdHex, CHAT_ID)
+                OnScreen.Requests -> notifications().cancel(REQUESTS_ID)
                 null -> Unit
             }
         }
 
     sealed interface OnScreen {
         data object SosList : OnScreen
+        data object Requests : OnScreen
         data class SosChat(val sosIdHex: String) : OnScreen
         data class Person(val nodeIdHex: String) : OnScreen
     }
@@ -86,6 +92,7 @@ object AlertCenter {
         createChannels()
         val sos = NetworkingRuntime.sos
         main.launch { sos.events.collect(::onSosEvent) }
+        main.launch { NetworkingRuntime.people.requests.map { it.size }.distinctUntilChanged().collect(::showRequests) }
         main.launch { sos.incomingOffers.collect(::showSosCard) }
         main.launch { NetworkingRuntime.dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect { onMessage(it.message, it.from.localName) } }
     }
@@ -144,6 +151,8 @@ object AlertCenter {
                 .setDeleteIntent(action(ACTION_SOS_SEEN))
                 .addAction(0, "See all", open(OPEN_SOS_LIST))
                 .addAction(0, "Mute all SOS for 1 hour", action(ACTION_MUTE_SOS))
+                // With several people on one card it would not be clear who is meant.
+                .apply { needing.singleOrNull()?.let { addAction(0, "Block", action(ACTION_BLOCK_SOS, it.sosIdHex)) } }
                 .build(),
         )
     }
@@ -170,6 +179,19 @@ object AlertCenter {
             card(SOS_CHANNEL, open(if (mine) OPEN_OWN_SOS else OPEN_HELPING + sosIdHex)).setContentTitle(title).setContentText(text).setAutoCancel(true).build(),
         )
         desk.onOwnSos(SystemClock.elapsedRealtime())
+    }
+
+    /** Strangers share one silent line, however many they are. It says nothing about who they are. */
+    private fun showRequests(count: Int) {
+        if (count == 0) return notifications().cancel(REQUESTS_ID)
+        if (onScreen == OnScreen.Requests) return
+        notifications().notify(
+            REQUESTS_ID,
+            card(REQUEST_CHANNEL, open(OPEN_REQUESTS))
+                .setContentTitle(if (count == 1) "1 new person wants to message you" else "$count new people want to message you")
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     // ------------------------------------------------------------------ messages
@@ -210,7 +232,7 @@ object AlertCenter {
             card(MESSAGE_CHANNEL, action(ACTION_PLAY, person))
                 .setContentTitle(if (unread.size == 1) name else "$name (${unread.size})")
                 .setContentText(unread.last().text)
-                .setSubText("Tap to play")
+                .setSubText(verifiedWord(NetworkingRuntime.database.byNodeId(unread.last().senderNodeId)?.trustMethod == TrustMethod.QR_VERIFIED) + " · Tap to play")
                 .setStyle(style)
                 .setNumber(unread.size)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -314,6 +336,7 @@ object AlertCenter {
             listOf(
                 channel(SOS_CHANNEL, "SOS", NotificationManager.IMPORTANCE_HIGH, "People nearby who need help"),
                 channel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_DEFAULT, "One card for each person who writes to you"),
+                channel(REQUEST_CHANNEL, "New people", NotificationManager.IMPORTANCE_LOW, "People who are not your contacts yet and want to message you"),
             ),
         )
     }
@@ -340,6 +363,7 @@ object AlertCenter {
             ACTION_SOS_SEEN -> onSosSeen()
             ACTION_MUTE_SOS -> muteSos()
             ACTION_PLAY -> play(person)
+            ACTION_BLOCK_SOS -> NetworkingRuntime.blockSos(person)
         }
     }
 
@@ -357,17 +381,21 @@ object AlertCenter {
     const val OPEN_OWN_SOS = "own-sos"
     const val OPEN_HELPING = "helping:"
     const val OPEN_LOGS = "logs"
+    const val OPEN_REQUESTS = "requests"
     const val OPEN_PERSON = "person:"
     private const val ACTION_SOS_SEEN = "com.chmod777.itantra.action.SOS_SEEN"
     private const val ACTION_MUTE_SOS = "com.chmod777.itantra.action.MUTE_SOS"
+    private const val ACTION_BLOCK_SOS = "com.chmod777.itantra.action.BLOCK_SOS"
     private const val ACTION_PLAY = "com.chmod777.itantra.action.PLAY"
     private const val SOS_CHANNEL = "sos"
     private const val MESSAGE_CHANNEL = "messages"
+    private const val REQUEST_CHANNEL = "requests"
     private const val PERSON = "person:"
     private const val SOS_ID = 7100
     private const val CHAT_ID = 7101
     private const val PERSON_ID = 7200
     private const val MORE_ID = 7201
+    private const val REQUESTS_ID = 7300
     private const val MAX_PERSON_CARDS = 20
     private const val TICK_MS = 1_000L
 }
