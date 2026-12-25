@@ -2,10 +2,12 @@ package com.chmod777.itantra.sos
 
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
+import com.chmod777.itantra.protocol.BlockKeyFrame
 import com.chmod777.itantra.protocol.FrameType
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.SosAcceptFrame
+import com.chmod777.itantra.protocol.SosBlockTagFrame
 import com.chmod777.itantra.protocol.SosCancelFrame
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.protocol.SosChatFrame
@@ -42,17 +44,19 @@ class SosManager(
     radio: SosRadio,
     store: SosStore = SosStore.None,
     plan: PlanConfig = PlanConfig.DEFAULT,
+    people: SosPeople = SosPeople.None,
 ) : SessionFeature {
     override val frameTypes = setOf(
         FrameType.SOS_OFFER, FrameType.SOS_ACCEPT, FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_CHAT,
         FrameType.SOS_END, FrameType.SOS_CANCEL, FrameType.SOS_GOING, FrameType.SOS_ARRIVED, FrameType.SOS_CODE,
         FrameType.SOS_WORDS, FrameType.SOS_STATE, FrameType.SOS_SYNC, FrameType.SOS_RESUME,
+        FrameType.SOS_BLOCK_KEY, FrameType.SOS_BLOCK_TAG,
     )
 
     /** What the user chose for other people's SOS. */
     @Volatile var receiving: SosReceiving = SosReceiving.NORMAL
 
-    private val s = SosShared(scope, clock, metrics, radio, store, plan)
+    private val s = SosShared(scope, clock, metrics, radio, store, plan, people)
     private val asker = AskerSide(s)
     private val helper = HelperSide(s, config) { receiving }
     private var ticker: Job? = null
@@ -117,6 +121,12 @@ class SosManager(
     fun cannotGo(sosIdHex: String) = locked { helper.leave(sosIdHex) }
     fun stillGoing(sosIdHex: String) = locked { helper.stillGoing(sosIdHex) }
 
+    /** Hides this SOS on this phone. The sender is not told, and it goes on to other phones. */
+    fun hideBlocked(sosIdHex: String) = locked { helper.hide(sosIdHex) }
+
+    /** Somebody was blocked or unblocked. */
+    fun onBlocksChanged() = locked { helper.onBlocksChanged() }
+
     // ---------------------------------------------------------------- both
 
     fun sendChat(sosIdHex: String, text: String, language: String): Boolean = locked {
@@ -144,6 +154,8 @@ class SosManager(
             is SosStateFrame -> frame.sosId
             is SosSyncFrame -> frame.sosId
             is SosResumeFrame -> frame.sosId
+            is SosBlockTagFrame -> frame.sosId
+            is BlockKeyFrame -> frame.sosId ?: return
             else -> return
         }
         locked { if (!asker.onFrame(handle, id, frame)) helper.onFrame(handle, id, frame) }

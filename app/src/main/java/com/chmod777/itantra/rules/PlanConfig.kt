@@ -109,6 +109,25 @@ data class PlanConfig(
     /** With more phones than this heard in half a minute, ordinary phones signal less often. */
     val crowdAbove: Int = 50,
 
+    // --- Adding people ---
+    /** How long a QR code can be used. A new one is drawn at half time. */
+    val personCodeMs: Long = 5 * MINUTE,
+    /** After a scan: "still trying" is said after this long, and it is given up when the code is too old. */
+    val personSlowMs: Long = 10 * SECOND,
+    val personScanMs: Long = 5 * MINUTE,
+    val personReachMs: Long = 1 * MINUTE,
+    /** Someone who was refused cannot ask again for this long. They are not told. */
+    val personRefusedMs: Long = 24 * 60 * MINUTE,
+    val personRequestsMax: Int = 20,
+    val personRequestsPerMinute: Int = 10,
+    val personFramesPerMinute: Int = 30,
+    /** Connections used to learn names while "People nearby" is open. */
+    val personNearbyLinks: Int = 4,
+
+    // --- Blocking ---
+    /** A new SOS waits this long, unseen and unheard, for the tag that tells whether it is blocked. */
+    val blockTagWaitMs: Long = 2 * SECOND,
+
     // --- The 6-digit code ---
     /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */
     val maxCodeRunsPerSos: Int = 10,

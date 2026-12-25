@@ -74,14 +74,37 @@ enum class FrameType(val wire: Int, val decoder: (Cbor.Map, ProtocolConfig) -> P
     /** Either side: "I have your lines up to here". Also the receipt for an offer. */
     SOS_SYNC(27, SosSyncFrame::decode),
     /** After either phone restarted: proof, both ways, of being the same two phones. */
-    SOS_RESUME(28, SosResumeFrame::decode);
+    SOS_RESUME(28, SosResumeFrame::decode),
+    /** Helper: "this is the key to make your block tag with". */
+    SOS_BLOCK_KEY(29, BlockKeyFrame::decode),
+    /** Asker: the tag, so that a block survives a reinstall. */
+    SOS_BLOCK_TAG(30, SosBlockTagFrame::decode),
+
+    /** The signed pass of a real app, with proof that it belongs to this phone and this connection. */
+    APP_PASS(40, AppPassFrame::decode),
+    PERSON_BLOCK_KEY_ASK(41, PersonSimpleFrame::decode),
+    PERSON_BLOCK_KEY(42, BlockKeyFrame::decode),
+    /** "Are you the one showing this code?" */
+    PERSON_CODE_ASK(43, PersonCodeFrame::decode),
+    /** "Yes, that is me", signed by the identity in the code. */
+    PERSON_CODE_SHOWN(44, PersonCodeFrame::decode),
+    /** "That code is used up or too old." */
+    PERSON_CODE_REFUSED(45, PersonCodeFrame::decode),
+    /** "I have added you." */
+    PERSON_CODE_DONE(46, PersonCodeFrame::decode),
+    /** Who I am: with a scanned code, asking a stranger, or saying yes to one. */
+    PERSON_CARD(47, PersonCardFrame::decode),
+    /** What a phone with its "People nearby" page open is called. */
+    PERSON_NEARBY(48, PersonNearbyFrame::decode),
+    /** Between two people who have just added each other. */
+    PERSON_BLOCK_TAG(49, PersonBlockTagFrame::decode);
 
     companion object {
         fun fromWire(value: Long): FrameType? = entries.firstOrNull { it.wire.toLong() == value }
     }
 }
 
-private fun Cbor.Map.expectType(type: FrameType) {
+internal fun Cbor.Map.expectType(type: FrameType) {
     if (uint(0) != type.wire.toLong()) throw MalformedInputException("frame type mismatch")
 }
 

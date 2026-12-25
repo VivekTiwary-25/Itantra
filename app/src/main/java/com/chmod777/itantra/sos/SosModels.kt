@@ -36,6 +36,8 @@ data class OutgoingSosState(
     val trust: SosTrustState?,
     val shortAuthString: String?,
     val chat: List<SosChatLine>,
+    /** The helper's app showed a good pass. It says nothing about the person. */
+    val helperRealApp: Boolean = false,
 ) {
     /** Someone accepted and is not lost. Only then may a screen say that someone is coming. */
     val someoneIsComing: Boolean get() = help == HelpState.COMING || help == HelpState.HERE
@@ -61,6 +63,8 @@ data class IncomingSos(
     val arrived: Boolean,
     /** The last accept never got through. */
     val couldNotReach: Boolean,
+    /** Their app showed a good pass. It says nothing about the person. */
+    val realApp: Boolean = false,
 ) {
     enum class Phase { OFFERED, ACCEPTED_WAITING, ACTIVE, DECLINED, ENDED, LOST }
 

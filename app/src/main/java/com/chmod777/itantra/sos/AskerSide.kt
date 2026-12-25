@@ -3,9 +3,11 @@ package com.chmod777.itantra.sos
 import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.protocol.BlockKeyFrame
 import com.chmod777.itantra.protocol.FrameType
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.SosAcceptFrame
+import com.chmod777.itantra.protocol.SosBlockTagFrame
 import com.chmod777.itantra.protocol.SosCancelFrame
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.protocol.SosChatFrame
@@ -345,6 +347,7 @@ internal class AskerSide(private val s: SosShared) {
             is SosCodeFrame -> if (fromHelper && frame.step == SosCodeFrame.Step.NONCE) {
                 own.code?.onNonce(frame.value)?.let { s.post(key, SosCodeFrame(own.id, SosCodeFrame.Step.REVEAL, it)) }
             }
+            is BlockKeyFrame -> s.people.tagFor(frame.publicKey, frame.signature, handle.handshakeHash)?.let { s.post(key, SosBlockTagFrame(own.id, it)) }
             else -> Unit
         }
         publish()
@@ -419,6 +422,7 @@ internal class AskerSide(private val s: SosShared) {
             trust = own.trust,
             shortAuthString = own.code?.code,
             chat = own.chat.toList(),
+            helperRealApp = own.helperKey?.let(s.people::isRealApp) == true,
         )
     }
 

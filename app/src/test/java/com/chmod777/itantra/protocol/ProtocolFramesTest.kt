@@ -44,6 +44,19 @@ class ProtocolFramesTest {
             SosCodeFrame(id, SosCodeFrame.Step.COMMIT, ByteArray(32) { 7 }),
             ProbeFrame(ByteArray(8), 1, 0, true, ByteArray(100)),
             ProbeEchoFrame(ByteArray(8), 2, listOf(123L, 456L), ByteArray(0)),
+            BlockKeyFrame(FrameType.SOS_BLOCK_KEY, id, ByteArray(32), ByteArray(64)),
+            BlockKeyFrame(FrameType.PERSON_BLOCK_KEY, null, ByteArray(32), ByteArray(64)),
+            SosBlockTagFrame(id, ByteArray(16) { 8 }),
+            PersonBlockTagFrame(ByteArray(16) { 8 }),
+            AppPassFrame(ByteArray(157), ByteArray(72)),
+            PersonSimpleFrame(FrameType.PERSON_BLOCK_KEY_ASK),
+            PersonCodeFrame(FrameType.PERSON_CODE_ASK, ByteArray(8)),
+            PersonCodeFrame(FrameType.PERSON_CODE_SHOWN, ByteArray(8), ByteArray(64)),
+            PersonCodeFrame(FrameType.PERSON_CODE_REFUSED, ByteArray(8), ByteArray(32)),
+            PersonCodeFrame(FrameType.PERSON_CODE_DONE, ByteArray(8), ByteArray(32)),
+            PersonCardFrame(PersonCardFrame.Purpose.SCANNED, ByteArray(8), ByteArray(200), ByteArray(64), ByteArray(32), ByteArray(0)),
+            PersonCardFrame(PersonCardFrame.Purpose.ASK, ByteArray(0), ByteArray(200), ByteArray(64), ByteArray(0), ByteArray(16)),
+            PersonNearbyFrame(true, "आशा"),
         ) + listOf(FrameType.SOS_DECLINE, FrameType.SOS_CONFIRM, FrameType.SOS_END, FrameType.SOS_GOING, FrameType.SOS_ARRIVED)
             .map { SosSimpleFrame(it, id) }
         frames.forEach { roundTrip(it) }

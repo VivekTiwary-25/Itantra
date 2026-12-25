@@ -19,10 +19,7 @@ class InMemoryTrustedContactStore : TrustedContactStore {
 
     @Synchronized override fun rename(nodeId: ByteArray, localName: String): Boolean {
         val existing = contacts[key(nodeId)] ?: return false
-        contacts[key(nodeId)] = TrustedContact(
-            existing.nodeId, localName, existing.signingPublicKey, existing.encryptionPublicKey,
-            existing.fingerprint, existing.keyEpoch, existing.trustMethod, existing.createdAtWallMs,
-        )
+        contacts[key(nodeId)] = existing.with(localName = localName)
         return true
     }
 

@@ -2,7 +2,13 @@ package com.chmod777.itantra.sos
 
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.metrics.MetricsSink
+import com.chmod777.itantra.people.BlockStore
+import com.chmod777.itantra.people.BlockTags
+import com.chmod777.itantra.people.PassCheck
+import com.chmod777.itantra.people.PassHolder
+import com.chmod777.itantra.people.PeopleManager
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.SosOfferFrame
@@ -10,6 +16,7 @@ import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.PeerCapabilities
 import com.chmod777.itantra.session.SessionHandle
 import com.chmod777.itantra.testing.FakeClock
+import com.chmod777.itantra.testing.InMemoryTrustedContactStore
 import com.chmod777.itantra.transport.TransportKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,7 +60,13 @@ class MemorySosStore : SosStore {
  * decoded. Fifteen minutes pass in milliseconds.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class SosWorld(private val test: TestScope, private val config: ProtocolConfig = ProtocolConfig.DEFAULT) {
+class SosWorld(
+    private val test: TestScope,
+    private val config: ProtocolConfig = ProtocolConfig.DEFAULT,
+    /** Block tags and passes also for SOS. Without them an SOS is shown at once. */
+    private val withPeople: Boolean = false,
+    private val passCheck: PassCheck = PassCheck(emptyList()),
+) {
     val clock = FakeClock()
     val phones = mutableListOf<Phone>()
     private var links = 0
@@ -73,18 +86,27 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
             if (this !in owner.live) return
             val received = ProtocolFrame.decode(frame.encode(), config)
             owner.sent += peer.name to received
-            peer.sos.onFrame(other, received)
+            if (received.type in peer.people.frameTypes) peer.people.onFrame(other, received) else peer.sos.onFrame(other, received)
         }
     }
 
     inner class Phone(val name: String, var receiving: SosReceiving, var signalDbm: Int) : SosRadio {
-        val store = MemorySosStore()
+        var store = MemorySosStore()
+        /** Stays the same when the app is reinstalled, like ANDROID_ID. */
+        var phoneId: ByteArray? = Primitives.sha256("phone-$name".toByteArray()).copyOf(8)
+        var identity = LocalIdentity.generate(name)
+        var contacts = InMemoryTrustedContactStore()
+        var blocks = BlockStore.InMemory()
+        private var blockSeed = Primitives.randomBytes(32)
+        var pass: PassHolder = PassHolder.None
+        lateinit var tags: BlockTags
+        lateinit var people: PeopleManager
         val live = mutableListOf<Link>()
         val sent = mutableListOf<Pair<String, ProtocolFrame>>()
         val events = mutableListOf<SosEvent>()
         val outOfRange = mutableSetOf<Phone>()
         var sessionKey = "key-$name-0"
-        var shortId = "id-$name-0"
+        var shortId = newShortId(0)
         private var starts = 0
         var wanted = emptySet<String>()
         lateinit var scope: CoroutineScope
@@ -94,8 +116,36 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
 
         private fun boot() {
             scope = CoroutineScope(test.backgroundScope.coroutineContext + Job(test.backgroundScope.coroutineContext[Job]))
-            sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store).also { it.receiving = receiving }
+            tags = BlockTags(phoneId, blockSeed)
+            people = PeopleManager(
+                scope, clock, MetricsSink.NONE, this, { identity }, { SosShared.bytes(shortId) }, contacts, blocks, tags,
+                object : PassHolder {
+                    override val pass get() = this@Phone.pass.pass
+                    override fun sign(data: ByteArray) = this@Phone.pass.sign(data)
+                },
+                passCheck,
+            )
+            scope.launch { people.wants.collect { connect(it) } }
+            val forSos = if (!withPeople) SosPeople.None else object : SosPeople {
+                override fun keyFor(channel: ByteArray) = tags.keyFor(channel)
+                override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray) = tags.tagFor(receiver, signature, channel)
+                override fun isBlocked(tagHex: String) = blocks.isBlocked(tagHex)
+                override fun isRealApp(sessionKey: String) = sessionKey in people.realAppSessions.value
+            }
+            sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store, people = forSos).also { it.receiving = receiving }
             scope.launch { sos.events.collect { events += it } }
+        }
+
+        private fun newShortId(start: Int) = Primitives.sha256("id-$name-$start".toByteArray()).copyOf(8).toHex()
+
+        /** Deletes the app with all its data, and installs it again. */
+        fun reinstall() {
+            store = MemorySosStore()
+            identity = LocalIdentity.generate(name)
+            contacts = InMemoryTrustedContactStore()
+            blocks = BlockStore.InMemory()
+            blockSeed = Primitives.randomBytes(32)
+            restart()
         }
 
         fun hears(other: Phone) = other !== this && other !in outOfRange && this !in other.outOfRange
@@ -107,6 +157,10 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
 
         override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
             wanted = connectTo
+            connect(connectTo)
+        }
+
+        private fun connect(connectTo: Set<String>) {
             if (!autoConnect || connectTo.isEmpty()) return
             scope.launch { phones.filter { it.shortId in connectTo && hears(it) }.forEach { link(this@Phone, it) } }
         }
@@ -117,7 +171,7 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
             scope.cancel()
             starts++
             sessionKey = "key-$name-$starts"
-            shortId = "id-$name-$starts"
+            shortId = newShortId(starts)
             boot()
             test.runCurrent()
         }
@@ -147,6 +201,8 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
         ba.other = ab
         a.live += ab
         b.live += ba
+        a.people.onSessionOpened(ab)
+        b.people.onSessionOpened(ba)
         a.sos.onSessionOpened(ab)
         b.sos.onSessionOpened(ba)
     }
@@ -155,6 +211,8 @@ class SosWorld(private val test: TestScope, private val config: ProtocolConfig =
         val ab = a.live.firstOrNull { it.peer === b } ?: return
         a.live -= ab
         b.live -= ab.other
+        a.people.onSessionClosed(ab)
+        b.people.onSessionClosed(ab.other)
         a.sos.onSessionClosed(ab)
         b.sos.onSessionClosed(ab.other)
     }

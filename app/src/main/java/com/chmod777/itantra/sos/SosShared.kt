@@ -4,6 +4,7 @@ import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
+import com.chmod777.itantra.people.BlockTags
 import com.chmod777.itantra.protocol.ID_BYTES
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.rules.PlanConfig
@@ -14,6 +15,23 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
+/** What the SOS engine needs to know about blocks and passes. */
+interface SosPeople {
+    /** This phone's key for block tags, proven for one connection, or null when blocking is not in use. */
+    fun keyFor(channel: ByteArray): BlockTags.Key?
+    fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray): ByteArray?
+    fun isBlocked(tagHex: String): Boolean
+    /** The app at the other end showed a good pass. It says nothing about the person. */
+    fun isRealApp(sessionKey: String): Boolean
+
+    object None : SosPeople {
+        override fun keyFor(channel: ByteArray): BlockTags.Key? = null
+        override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray): ByteArray? = null
+        override fun isBlocked(tagHex: String) = false
+        override fun isRealApp(sessionKey: String) = false
+    }
+}
+
 /** What both halves of the SOS engine share. Everything here is called while holding [lock]. */
 internal class SosShared(
     val scope: CoroutineScope,
@@ -22,6 +40,7 @@ internal class SosShared(
     val radio: SosRadio,
     val store: SosStore,
     val plan: PlanConfig,
+    val people: SosPeople,
 ) {
     val lock = Any()
     val events = MutableSharedFlow<SosEvent>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)

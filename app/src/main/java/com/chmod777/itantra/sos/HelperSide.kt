@@ -3,10 +3,12 @@ package com.chmod777.itantra.sos
 import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.protocol.BlockKeyFrame
 import com.chmod777.itantra.protocol.FrameType
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.SosAcceptFrame
+import com.chmod777.itantra.protocol.SosBlockTagFrame
 import com.chmod777.itantra.protocol.SosCancelFrame
 import com.chmod777.itantra.protocol.SosChatFrame
 import com.chmod777.itantra.protocol.SosCodeFrame
@@ -49,11 +51,16 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var goingDueMs: Long? = null
         var arrived = false
         var couldNotReach = false
+        /** Not shown, heard or saved yet: it is still open whether this person is blocked. */
+        var waitForTagUntilMs: Long? = null
+        var blocked = false
+        var realApp = false
         var endedWallMs: Long? = null
         val chat = ArrayList<SosChatLine>()
         var chatSequence = 0L
         var expected = 0L
         val isOpen get() = phase != Phase.ENDED && phase != Phase.LOST
+        val visible get() = waitForTagUntilMs == null && !blocked
         val onTheWay get() = phase == Phase.ACCEPTED_WAITING || (phase == Phase.ACTIVE && !arrived)
     }
 
@@ -80,6 +87,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.endedWallMs = sos.endedWallMs
                 e.lastHeardMs = s.now
                 e.acceptedAtMs = s.now
+                e.blocked = sos.personKey?.let(s.people::isBlocked) == true
                 if (sos.verified) e.trust = SosTrustState.NEARBY_DEVICE_VERIFIED
                 if (e.phase == Phase.ACTIVE && !e.arrived) e.goingDueMs = s.now + s.plan.helperPromptAfterMs
                 if (e.phase == Phase.ACTIVE) e.help = if (e.arrived) HelpState.HERE else HelpState.COMING
@@ -94,7 +102,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     // ------------------------------------------------------------ what the user does
 
     fun accept(hex: String): AcceptResult {
-        val e = entries[hex] ?: return AcceptResult.NOT_POSSIBLE
+        val e = entries[hex]?.takeIf { it.visible } ?: return AcceptResult.NOT_POSSIBLE
         if (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING) return AcceptResult.ACCEPTED
         if (!e.isOpen) return AcceptResult.NOT_POSSIBLE
         if (entries.values.any { it.onTheWay }) return AcceptResult.ALREADY_GOING_TO_SOMEONE
@@ -152,6 +160,19 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         return true
     }
 
+    fun hide(hex: String) {
+        val e = entries[hex] ?: return
+        if (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING) leave(hex)
+        e.blocked = true
+        publish()
+    }
+
+    fun onBlocksChanged() {
+        entries.values.forEach { e -> e.personKey?.let { e.blocked = s.people.isBlocked(it) } }
+        entries.values.filter { it.blocked && (it.phase == Phase.ACTIVE || it.phase == Phase.ACCEPTED_WAITING) }.map { it.hex }.forEach(::leave)
+        publish()
+    }
+
     private fun stopHelping(e: Entry, next: Phase) {
         e.phase = next
         e.goingDueMs = null
@@ -168,6 +189,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val now = s.now
         val heard = s.radio.nearby().associateBy { it.shortIdHex }
         val linked = s.radio.sessions().map { it.peerSessionKey }.toSet()
+        entries.values.filter { e -> e.waitForTagUntilMs.let { it != null && now >= it } }.forEach(::announce)
         entries.values.filter { it.isOpen }.forEach { e ->
             val phone = e.shortId?.let { heard[it] }
             e.signal = phone?.signalDbm?.let { SignalBand.of(it, s.plan) }
@@ -255,6 +277,12 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 save(e)
             }
             is SosStateFrame -> onState(e, frame.help)
+            is SosBlockTagFrame -> if (e.personKey == null) {
+                val tag = frame.tag.toHex()
+                e.personKey = tag
+                e.blocked = s.people.isBlocked(tag)
+                if (e.waitForTagUntilMs != null) announce(e) else save(e)
+            }
             is SosSyncFrame -> if (e.phase == Phase.ACTIVE) {
                 e.chat.filter { it.fromMe && it.sequence >= frame.nextSequence }.forEach { s.post(key, chatFrame(e, it)) }
             }
@@ -294,7 +322,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val known = entries[hex]
         if (known == null) {
             if (receiving() == SosReceiving.OFF) return
-            if (entries.values.count { it.isOpen } >= s.plan.sosListMaxOpen || !perPhone.tryAcquire("new", s.now)) return
+            if (entries.values.count { it.isOpen && !it.blocked } >= s.plan.sosListMaxOpen || !perPhone.tryAcquire("new", s.now)) return
         } else if (known.phase == Phase.ENDED) return
         val e = known ?: Entry(hex, frame.incidentPublicKey, s.now - frame.ageMs, s.clock.wallMs() - frame.ageMs).also {
             it.words = SosWords(-1, frame.language, null, "")
@@ -307,13 +335,27 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         // Being asked again while already going there is answered by the phone itself.
         val secret = e.secret
         if (e.onTheWay && secret != null) s.post(key, SosAcceptFrame(e.id, secret)) else s.post(key, SosSyncFrame(e.id, e.expected))
-        if (known == null || frame.round > e.round) {
-            e.round = frame.round
-            if (e.phase == Phase.OFFERED) s.events.tryEmit(SosEvent.Asked(hex, "$hex/${frame.round}", e.personKey))
-        }
+        val again = known != null && frame.round > e.round
+        e.round = frame.round
+        val tagKey = if (e.personKey == null) s.people.keyFor(handle.handshakeHash) else null
+        if (tagKey != null) s.post(key, BlockKeyFrame(FrameType.SOS_BLOCK_KEY, e.id, tagKey.publicKey, tagKey.signature))
+        if (known == null) {
+            if (tagKey == null) announce(e) else e.waitForTagUntilMs = s.now + s.plan.blockTagWaitMs
+        } else if (again && e.visible) ask(e)
         save(e)
         publish()
         s.metrics.record("sos_offer_rx", mapOf("link" to handle.linkId))
+    }
+
+    /** The user may see and hear it now, unless they blocked this person. */
+    private fun announce(e: Entry) {
+        e.waitForTagUntilMs = null
+        if (!e.blocked) ask(e)
+        save(e)
+    }
+
+    private fun ask(e: Entry) {
+        if (e.phase == Phase.OFFERED) s.events.tryEmit(SosEvent.Asked(e.hex, "${e.hex}/${e.round}", e.personKey))
     }
 
     private fun onConfirm(e: Entry, handle: SessionHandle) {
@@ -350,7 +392,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         e.help = help
         e.comingSinceMs = if (help == HelpState.COMING) s.now else null
         val wasCovered = before == HelpState.COMING || before == HelpState.HERE
-        if (wasCovered && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT) && e.phase == Phase.OFFERED) {
+        if (wasCovered && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT) && e.phase == Phase.OFFERED && e.visible) {
             s.events.tryEmit(SosEvent.NeedsHelpAgain(e.hex))
         }
     }
@@ -382,6 +424,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
 
     private fun publish() {
         // Someone still asking for help is never dropped to make room, and no chat is ever dropped.
+        entries.values.filter { it.blocked && it.chat.isEmpty() }.dropLast(MAX_BLOCKED).forEach { entries.remove(it.hex) }
         val excess = entries.size - s.plan.sosListKeep
         if (excess > 0) entries.values.filter { !it.isOpen && it.chat.isEmpty() }.take(excess).forEach {
             entries.remove(it.hex)
@@ -389,30 +432,37 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         }
         val now = s.now
         val open = order.sort(
-            entries.values.filter { it.isOpen }.map { e ->
+            entries.values.filter { it.isOpen && it.visible }.map { e ->
                 SosListItem(e.hex, e.help, e.comingSinceMs?.let { now - it } ?: 0, e.signal, now - e.startedAtMs)
             },
         ).map { entries.getValue(it.id) }
-        state.value = (open + entries.values.filter { !it.isOpen }.reversed()).map { e ->
+        state.value = (open + entries.values.filter { !it.isOpen && it.visible }.reversed()).map { e ->
+            if (e.sessionKey?.let(s.people::isRealApp) == true) e.realApp = true
             IncomingSos(
                 sosIdHex = e.hex, personKey = e.personKey, words = e.words, startedAtMs = e.startedAtMs, phase = e.phase,
                 help = e.help, comingSinceMs = e.comingSinceMs, signal = e.signal, trust = e.trust, shortAuthString = e.code?.code,
                 chat = e.chat.toList(), stillGoingDueAtMs = e.goingDueMs, arrived = e.arrived, couldNotReach = e.couldNotReach,
+                realApp = e.realApp,
             )
         }
     }
 
     private fun chatFrame(e: Entry, line: SosChatLine) = SosChatFrame(e.id, line.sequence, line.language, line.text)
 
-    private fun save(e: Entry) = s.store.save(
-        SavedSos(
+    private fun save(e: Entry) {
+        // Nothing of a blocked person is kept, except a chat from before.
+        if (e.waitForTagUntilMs != null || e.blocked && e.chat.isEmpty()) return
+        s.store.save(saved(e))
+    }
+
+    private fun saved(e: Entry) = SavedSos(
             sosIdHex = e.hex, mine = false, publicKey = e.publicKey, signingSeed = null, cancelSignature = null, personKey = e.personKey,
             words = e.words, startedWallMs = e.startedWallMs, endedWallMs = e.endedWallMs, phase = e.phase.name, arrived = e.arrived,
             verified = e.trust == SosTrustState.NEARBY_DEVICE_VERIFIED, resumeSecret = e.secret, lines = e.chat,
-        ),
     )
 
     private companion object {
         const val MAX_QUESTIONS = 20
+        const val MAX_BLOCKED = 50
     }
 }

@@ -34,6 +34,14 @@ object Domains {
     val SOS_RESUME = ascii("itantra-v2/sos-resume")
     val SOS_OFFER = ascii("itantra-v2/sos-offer")
     val SOS_CANCEL = ascii("itantra-v2/sos-cancel")
+    /** A phone's own hardware key, over this one connection. */
+    val PASS_PROOF = ascii("itantra-v2/pass-proof")
+    val PASS_ISSUED = ascii("iTantra/v1/pass\u0000")
+    val PERSON_CARD = ascii("itantra-v2/person-card")
+    val PERSON_SHOWING = ascii("itantra-v2/person-showing")
+    val PERSON_CODE = ascii("itantra-v2/person-code")
+    val BLOCK_KEY = ascii("itantra-v2/block-key")
+    val BLOCK_TAG = ascii("itantra/block/v1")
     val SOS_SAS = ascii("itantra-v1/sos-sas-2")
     val SOS_SAS_COMMIT = ascii("itantra-v1/sos-sas-commit")
 
