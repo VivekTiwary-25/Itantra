@@ -13,7 +13,7 @@ import java.io.File
 
 class SpeechRecognizerManager(private val context: Context) {
 
-    // Languages served by IndicConformer. English stays on Whisper tiny.en.
+    // Languages served by IndicConformer. English has a model of its own.
     private val indicConformerLanguages = setOf("hi", "gu", "mr", "ta", "te", "or", "bn", "kn", "ml")
 
     private val ctcLanguages = setOf("kn")
@@ -31,9 +31,9 @@ class SpeechRecognizerManager(private val context: Context) {
         else -> ""
     }
 
-    /** What one IndicConformer language needs: a vocabulary, the shared weights, and the parts of one of the two decoders. */
-    private class IndicFiles(val tokens: File, val weights: File, val parts: List<File>, val transducer: Boolean) {
-        val all get() = parts + tokens + weights
+    /** What one language needs: a vocabulary, the weights it shares with others, and the parts of one of the two decoders. */
+    private class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean) {
+        val all get() = parts + tokens + listOfNotNull(weights)
         val complete get() = all.all { it.isFile }
     }
 
@@ -41,13 +41,18 @@ class SpeechRecognizerManager(private val context: Context) {
      * RNN-T where it was measured to be better than CTC on the same recordings, which is every language
      * but Kannada. CTC also serves a phone that still has only the older files.
      */
-    private fun indicConformerFiles(language: String): IndicFiles {
+    private fun indicConformerFiles(language: String): ModelFiles {
         val tokens = File(indicConformerDir, "languages/$language/tokens.txt")
         val weights = File(indicConformerDir, "shared/encoder.weights.bin")
-        val ctc = IndicFiles(tokens, weights, listOf(File(indicConformerDir, "$language.onnx")), transducer = false)
+        val ctc = ModelFiles(tokens, weights, listOf(File(indicConformerDir, "$language.onnx")), transducer = false)
         if (language in ctcLanguages) return ctc
         val parts = listOf("rnnt-encoder.onnx", "rnnt-decoder.int8.onnx", "$language-joiner.int8.onnx").map { File(indicConformerDir, it) }
-        return IndicFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
+        return ModelFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
+    }
+
+    /** Parakeet, 110 million parameters. Measured against Whisper tiny.en on the same recordings, it makes far fewer mistakes. */
+    private val englishFiles = File(context.filesDir, "parakeet-en").let { dir ->
+        ModelFiles(File(dir, "tokens.txt"), null, listOf("encoder", "decoder", "joiner").map { File(dir, "$it.int8.onnx") }, transducer = true)
     }
 
     private val whisperFiles = listOf("tiny.en-encoder.int8.onnx", "tiny.en-decoder.int8.onnx", "tiny.en-tokens.txt")
@@ -60,7 +65,7 @@ class SpeechRecognizerManager(private val context: Context) {
      */
     fun hasModel(language: String): Boolean = when (modelKeyFor(language)) {
         "" -> false
-        "en" -> hasWhisper
+        "en" -> englishFiles.complete || hasWhisper
         else -> indicConformerFiles(language).complete
     }
 
@@ -81,10 +86,9 @@ class SpeechRecognizerManager(private val context: Context) {
         recognizer = null
         currentModelKey = ""
 
-        // English lives in the APK assets; IndicConformer is read from the app's private files folder
-        // by absolute path (no assetManager), so the 650 MB weights never pass through the APK.
+        // Read from the app's private files folder by absolute path (no assetManager). Only Whisper is read out of the APK.
         var assetManager: android.content.res.AssetManager? = context.assets
-        val modelConfig = if (modelKey == "en") {
+        val modelConfig = if (modelKey == "en" && !englishFiles.complete) {
             if (!hasWhisper) {
                 Log.e(PERF_TAG, "this build has no English speech model")
                 return null
@@ -103,10 +107,10 @@ class SpeechRecognizerManager(private val context: Context) {
             )
         } else {
             assetManager = null
-            val files = indicConformerFiles(language)
+            val files = if (modelKey == "en") englishFiles else indicConformerFiles(language)
             val missing = files.all.filterNot { it.isFile }
             if (missing.isNotEmpty()) {
-                Log.e(PERF_TAG, "IndicConformer files missing for language=$language: $missing")
+                Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
                 return null
             }
             val paths = files.parts.map { it.absolutePath }
