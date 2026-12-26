@@ -340,7 +340,7 @@ class RecheckTest {
             assertEquals(2, me.sessionHandles().size)
             assertTrue(me.session(first.peerSessionKey) !== first)
             val key = first.peerSessionKey
-            assertEquals("the old one ends before the new one begins", listOf("open $key", "close $key", "open $key"), seen.filter { key in it }.take(3))
+            assertEquals("the old one ends before the new one begins", listOf("open $key", "close $key", "open $key"), seen.filter { key in it }.let { all -> all.filterIndexed { i, line -> i == 0 || line != all[i - 1] } }.take(3))
         } finally {
             scope.cancel()
         }

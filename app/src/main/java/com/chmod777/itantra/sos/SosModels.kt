@@ -43,6 +43,8 @@ data class OutgoingSosState(
 ) {
     /** Someone accepted and is not lost. Only then may a screen say that someone is coming. */
     val someoneIsComing: Boolean get() = help == HelpState.COMING || help == HelpState.HERE
+    /** Then the chat, the code and "Helper is here" stay on the screen, also while others are asked. */
+    val hasHelper: Boolean get() = someoneIsComing || helper == HelperPromise.State.LATE
 }
 
 /** Someone else's SOS, as this phone knows it. */

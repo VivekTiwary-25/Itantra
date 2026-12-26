@@ -62,8 +62,8 @@ abstract class BleGattLinkCore(
     final override var sourceKey: String
         get() = device ?: peerName
         internal set(value) { device = value }
-    @Volatile internal var onReplaces: (BleGattLinkCore) -> Unit = {}
-    final override fun replaces(older: PeerLink) { (older as? BleGattLinkCore)?.let(onReplaces) }
+    @Volatile internal var onReplaces: (BleGattLinkCore) -> Boolean = { true }
+    final override fun replaces(older: PeerLink): Boolean = (older as? BleGattLinkCore)?.let(onReplaces) ?: true
 
     @Volatile protected var attMtu: Int = GattProfile.DEFAULT_ATT_MTU
     final override val negotiatedMtu: Int? get() = attMtu

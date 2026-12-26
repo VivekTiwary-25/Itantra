@@ -36,6 +36,8 @@ interface SessionHandle : FrameSink {
     val linkId: String
     val transportKind: TransportKind
     val peerShortIdHex: String
+    /** Which device this is, as far as the radio knows. Only for counting. */
+    val sourceKey: String get() = peerSessionKey
     val capabilities: PeerCapabilities
     val handshakeHash: ByteArray
     val openedAtNs: Long
@@ -44,6 +46,9 @@ interface SessionHandle : FrameSink {
     val weCalled: Boolean
     suspend fun close()
 }
+
+/** The short ID in this phone's Bluetooth signal, also while the connection has a name of its own. */
+val SessionHandle.signalIdHex: String get() = peerShortIdHex.substringBefore('~')
 
 /** A protocol feature layered on sessions (SOS, benchmark probes). */
 interface SessionFeature {
@@ -129,6 +134,7 @@ class NetworkingCore(
             override val linkId = secure.link.linkId
             override val transportKind = secure.link.transportKind
             override val peerShortIdHex get() = secure.link.peerName
+            override val sourceKey get() = secure.link.sourceKey
             override val capabilities = secure.peerCapabilities
             override val handshakeHash get() = secure.handshakeHash
             override val openedAtNs = clock.monotonicNs()
@@ -139,8 +145,12 @@ class NetworkingCore(
         }
         val encounter = DtnEncounter(dtn, handle, handle.peerSessionKey, config, clock, metrics)
         // The same phone on a new connection: keep the newest, and end what hung on the old one before the new one starts.
-        encounters.remove(handle.peerSessionKey)?.let { old ->
-            secure.link.replaces(old.link)
+        encounters[handle.peerSessionKey]?.let { old ->
+            if (!secure.link.replaces(old.link)) {
+                secure.close()
+                return@coroutineScope
+            }
+            encounters.remove(handle.peerSessionKey)
             features.forEach { it.onSessionClosed(old.handle) }
             old.handle.close()
         }

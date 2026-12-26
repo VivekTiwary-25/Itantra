@@ -24,6 +24,7 @@ import com.chmod777.itantra.rules.SosListItem
 import com.chmod777.itantra.rules.SosListOrder
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.SessionHandle
+import com.chmod777.itantra.session.signalIdHex
 import com.chmod777.itantra.sos.IncomingSos.Phase
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,9 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var acceptedAtMs = 0L
         var secret: ByteArray? = null
         var goingDueMs: Long? = null
+        /** "Still going" was tapped, and may not have reached the other phone. */
+        var goingUnsent = false
+        var saidGoingAtMs = -SURELY_SENT_MS
         var arrived = false
         var couldNotReach = false
         /** Not shown, heard or saved yet: it is still open whether this person is blocked. */
@@ -149,7 +153,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     fun stillGoing(hex: String) {
         val e = entries[hex]?.takeIf { it.phase == Phase.ACTIVE && it.goingDueMs != null } ?: return
         e.goingDueMs = s.now + s.plan.helperPromptAfterMs
-        s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_GOING, e.id))
+        e.saidGoingAtMs = s.now
+        e.goingUnsent = !s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_GOING, e.id))
         publish()
     }
 
@@ -187,6 +192,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     private fun stopHelping(e: Entry, next: Phase) {
         e.phase = next
         e.goingDueMs = null
+        e.goingUnsent = false
         e.arrived = false
         e.secret = null
         e.code = null
@@ -235,7 +241,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     fun wants(): Set<String> {
         val sessions = s.radio.sessions()
         val linkedKeys = sessions.map { it.peerSessionKey }.toSet()
-        val linkedIds = sessions.map { it.peerShortIdHex }.toSet()
+        val linkedIds = sessions.map { it.signalIdHex }.toSet()
         val going = entries.values.filter { (it.onTheWay || it.phase == Phase.ACTIVE) && it.sessionKey !in linkedKeys }
         val heard = s.radio.nearby().associateBy { it.shortIdHex }
         // After a restart the other phone has a new short ID, so any phone with an open SOS may be the one.
@@ -247,12 +253,13 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         return (going.mapNotNull { it.shortId } + maybe + listOfNotNull(over?.shortId, unsure?.shortId)).toSet() - linkedIds
     }
 
-    fun keeps(): Set<String> = entries.values.filter { it.onTheWay || it.phase == Phase.ACTIVE }.mapNotNull { it.shortId }.toSet()
+    fun keeps(): Set<String> = entries.values.filter { it.onTheWay || it.phase == Phase.ACTIVE }.mapNotNull { s.session(it.sessionKey)?.peerShortIdHex ?: it.shortId }.toSet()
 
     fun onSessionOpened(handle: SessionHandle) {
         entries.values.filter { it.isOpen }.forEach { e ->
             if (e.sessionKey == handle.peerSessionKey) {
-                e.shortId = handle.peerShortIdHex
+                e.shortId = handle.signalIdHex
+                sendGoing(e)
                 val secret = e.secret
                 if (e.phase == Phase.ACCEPTED_WAITING && secret != null) s.post(e.sessionKey, SosAcceptFrame(e.id, secret))
                 else s.post(e.sessionKey, SosSyncFrame(e.id, e.expected))
@@ -267,8 +274,16 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             .forEach { s.post(handle.peerSessionKey, SosSyncFrame(it.id, it.expected)) }
     }
 
+    /** An answer the user gave without a connection. Reconnecting alone is no answer. */
+    private fun sendGoing(e: Entry) {
+        if (e.goingUnsent && e.phase == Phase.ACTIVE) e.goingUnsent = !s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_GOING, e.id))
+    }
+
     fun onSessionClosed(handle: SessionHandle) {
-        entries.values.filter { it.sessionKey == handle.peerSessionKey }.forEach { it.code = null }
+        entries.values.filter { it.sessionKey == handle.peerSessionKey }.forEach {
+            it.code = null
+            if (s.now - it.saidGoingAtMs < SURELY_SENT_MS) it.goingUnsent = true
+        }
         publish()
     }
 
@@ -287,7 +302,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             val secret = e.secret ?: return
             if (e.phase == Phase.ACTIVE && MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(false, e.id, secret, handle.handshakeHash))) {
                 e.sessionKey = key
-                e.shortId = handle.peerShortIdHex
+                e.shortId = handle.signalIdHex
+                sendGoing(e)
             }
             return
         }
@@ -353,7 +369,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             entries[hex] = it
         }
         e.sessionKey = key
-        e.shortId = handle.peerShortIdHex
+        e.shortId = handle.signalIdHex
         e.lastHeardMs = s.now
         if (e.phase == Phase.LOST) e.phase = Phase.OFFERED
         // Being asked again while already going there is answered by the phone itself.
@@ -529,6 +545,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     )
 
     private companion object {
+        /** A connection that ends this soon after something was sent may have lost it. */
+        const val SURELY_SENT_MS = 10_000L
         const val MAX_QUESTIONS = 20
         const val MAX_BLOCKED = 50
     }

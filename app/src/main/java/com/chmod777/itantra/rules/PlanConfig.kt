@@ -142,7 +142,8 @@ data class PlanConfig(
     /** Someone who was refused cannot ask again for this long. They are not told. */
     val personRefusedMs: Long = 24 * 60 * MINUTE,
     val personRequestsMax: Int = 20,
-    val personRequestsPerMinute: Int = 10,
+    /** Per device, however often it reconnects. */
+    val personRequestsPerMinute: Int = 3,
     /** One connection is one phone, and a real phone asks for one person. */
     val personRequestsPerConnection: Int = 2,
     val personFramesPerMinute: Int = 30,
