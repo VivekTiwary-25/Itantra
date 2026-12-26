@@ -339,7 +339,7 @@ fun HandsFreeTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Column(Modifier.weight(1f)) {
             Text("Hands-free", color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(3.dp))
-            Text("Speak freely, tap Done when finished", color = Ink.muted, fontSize = 13.sp)
+            Text("Speak freely. Each pause writes it down", color = Ink.muted, fontSize = 13.sp)
         }
         Spacer(Modifier.width(12.dp))
         LiveWaveform(Ink.gold.copy(alpha = 0.85f), bars = 8, animated = false, modifier = Modifier.size(width = 58.dp, height = 26.dp))

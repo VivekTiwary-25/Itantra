@@ -789,7 +789,8 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 }
             }
         }
-        (live as? LiveState.Invited)?.takeIf { stack.last() != Route.Live }?.let { inviting ->
+        val invited = (live as? LiveState.Invited)?.takeIf { stack.last() != Route.Live }
+        invited?.let { inviting ->
             LiveInvitationCard(
                 name = personName(inviting.person),
                 onJoin = {
@@ -800,7 +801,8 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 modifier = Modifier.align(Alignment.TopCenter)
             )
         }
-        added?.let { person ->
+        // Somebody waits for an answer to a call. The other card can wait.
+        added?.takeIf { invited == null }?.let { person ->
             AddedCard(
                 added = person,
                 onUndo = people::undoAdded,
