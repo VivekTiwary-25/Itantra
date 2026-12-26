@@ -50,11 +50,11 @@ Numbers, times, amounts, phone numbers and Latin words are spoken in the languag
 
 ## What we measured
 
-**Speech to text** (word error rate, Google FLEURS test set, 50 clips per language, on a desktop, sherpa-onnx 1.13.7)
+**Speech to text** (word error rate, Google FLEURS test set, 50 clips per language, on a desktop, sherpa-onnx 2.0.4)
 
 | Hindi | Gujarati | Marathi | Tamil | Telugu | Odia | Bengali | Kannada | Malayalam |
 |---|---|---|---|---|---|---|---|---|
-| 11.2 % | 18.5 % | 17.9 % | 28.6 % | 20.1 % | 23.6 % | 14.1 % | 16.2 % | 20.8 % |
+| 10.8 % | 18.7 % | 18.1 % | 30.3 % | 20.1 % | 23.3 % | 14.2 % | 16.1 % | 21.0 % |
 
 English: 14.4 %, measured on a phone in September.
 
