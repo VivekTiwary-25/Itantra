@@ -186,7 +186,7 @@ class SpeechRecognizerManager(private val context: Context) {
         // PERF-INSTRUMENTATION (temporary): remove with the perf-measurement pass.
         private const val PERF_TAG = "ITANTRA_PERF_STT"
 
-        // Where the IndicConformer files are unpacked to (docs/STT_INDICCONFORMER.md).
+        // Where the IndicConformer files are unpacked to (docs/SPEECH_FILES.md).
         const val INDIC_CONFORMER_DIR_NAME = "indicconformer"
 
     }

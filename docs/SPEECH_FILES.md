@@ -1,4 +1,6 @@
-# IndicConformer: the speech to text files and how they get on the phone
+# The speech files and how they get on the phone
+
+## Speech to text
 
 The app recognises nine Indian languages with AI4Bharat's IndicConformer-600M (INT8) through
 sherpa-onnx. English uses Whisper tiny.en from the APK assets.
@@ -10,9 +12,24 @@ sherpa-onnx. English uses Whisper tiny.en from the APK assets.
 
 Both decoders share one 652 MB weights file. RNN-T adds about 21 MB.
 
+## Voices
+
+All ten languages use Indic Tiny TTS (Matcha, 24 kHz) with one shared Vocos vocoder, 217 MB together. They need
+sherpa-onnx 2.0.4 or newer; 1.13.7 ends the process on them. The app reads them straight out of the APK:
+
+```
+assets/voices/<lang>/model.onnx, tokens.txt     assets/voices/vocos.onnx
+```
+
+- The voices read characters, not raw text. `speechtext.SpeechTextCleaner` turns numbers, times, amounts, phone numbers
+  and Latin words into words of the language, and cuts long messages into sentences.
+- They differ a lot in loudness, so every sentence is raised to the same peak (`Loudness`).
+- Loading takes seconds. The app starts it when a message arrives or a live session is offered, and keeps two voices loaded.
+- `SpeechRoundTripInstrumentedTest` lets every voice say a sentence and checks that the app's own recognition understands it.
+
 ## Inside the app
 
-The files are packed in the APK under `assets/speech-files/`, with `files.txt` naming every file, its
+The recognition files are packed in the APK under `assets/speech-files/`, with `files.txt` naming every file, its
 size and its SHA-256. On the first start `speech.SpeechFiles` unpacks them into the app's private
 folder, because ONNX Runtime can read such big weights only from a real path:
 
@@ -37,7 +54,8 @@ No laptop is needed for that any more.
 They are not in git. Collect them once, then name the folder when building:
 
 ```
-python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files>
+python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files> \
+    --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx and the two Whisper files>
 gradlew.bat assembleDebug -PspeechFiles=<folder>
 ```
 
@@ -55,4 +73,4 @@ runs, but shows "Speech recognition for this language isn't installed on this ph
 
 ## Licence
 
-IndicConformer-600M: MIT, AI4Bharat.
+IndicConformer-600M: MIT, AI4Bharat. Voices: CC BY 4.0, Sulabh Katiyar. All credits are in `app/src/main/assets/licences`.

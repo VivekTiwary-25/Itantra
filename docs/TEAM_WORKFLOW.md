@@ -138,7 +138,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-models.ps1
 The script verifies the Whisper tiny.en files and the Piper files. Indian-language
 speech recognition uses IndicConformer-600M, which is about 700 MB and is not part
 of the APK: stage it with `-IndicConformerModel <package dir>` and push it to the
-phone as described in `docs/STT_INDICCONFORMER.md`. Dolphin and Whisper base are no
+phone as described in `docs/SPEECH_FILES.md`. Dolphin and Whisper base are no
 longer used by the app (see `docs/sih-metrics/STT_DECISIONS.md`).
 
 ## Prototype Target

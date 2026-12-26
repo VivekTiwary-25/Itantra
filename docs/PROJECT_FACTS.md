@@ -63,7 +63,7 @@ preserved and is separate from the remaining recovery-specific verification gaps
 - Receive-side English/Hindi TTS is physically verified. The full English audible pipeline is GREEN; the Hindi pipeline's unresolved weakness is STT accuracy rather than transmission or TTS.
 - Alert metadata has no agreed cross-lane representation. Maximum-volume, non-interruptible received-alert TTS is deferred until Lane 1/Lane 2 metadata and Lane 3 playback integration are defined.
 - `PLAY LAST RECORDING` is test-only and remains until final integration/product cleanup no longer needs it.
-- The app uses the checked-in sherpa-onnx 1.13.7 AAR and arm64-v8a ABI filter.
+- The app uses the checked-in sherpa-onnx 2.0.4 AAR and arm64-v8a ABI filter.
 - `.onnx` model binaries remain Git-ignored. `setup-models.ps1` restores Whisper,
   Dolphin and Piper binaries; Dolphin's dated official archive, archive hash,
   model hash and tracked token hash are pinned.
