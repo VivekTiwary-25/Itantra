@@ -115,7 +115,7 @@ internal class AskerSide(private val s: SosShared) {
                     own.expected[GONE] = sos.expected
                     own.promise = HelperPromise(s.plan, s.now).also { if (sos.arrived) it.arrived() else it.linkLost(s.now) }
                     own.trust = if (sos.verified) SosTrustState.NEARBY_DEVICE_VERIFIED else SosTrustState.ENCRYPTED_UNVERIFIED
-                    own.toldHelp = help(own)
+                    own.toldHelp = helpForOthers(own)
                 }
             }
         }
@@ -224,7 +224,7 @@ internal class AskerSide(private val s: SosShared) {
         }
         // It could not be started before, because there had been too many.
         if (own.code == null) own.helperKey?.let(s::session)?.let { startCode(own, it) }
-        if (!isFree(own)) {
+        if (stopsSearch(own)) {
             own.covered = true
             return publish()
         }
@@ -273,7 +273,7 @@ internal class AskerSide(private val s: SosShared) {
         )
         val age = (s.now - own.startedAtMs).coerceIn(0, SosOfferFrame.MAX_AGE_MS)
         val offer = SosOfferFrame(own.id, own.round, own.words.language, age, own.publicKey, signature)
-        if (s.post(session.peerSessionKey, offer, wordsFrame(own), SosStateFrame(own.id, help(own)))) {
+        if (s.post(session.peerSessionKey, offer, wordsFrame(own), SosStateFrame(own.id, helpForOthers(own)))) {
             asked.sessionKey = session.peerSessionKey
             asked.offeredAtMs = s.now
             own.askedSessions += session.peerSessionKey
@@ -288,6 +288,12 @@ internal class AskerSide(private val s: SosShared) {
         HelperPromise.State.COMING, HelperPromise.State.ARRIVED -> false
         else -> true
     }
+
+    /** Where passes are required, a helper without one stops nothing until the 6-digit code was compared. */
+    private fun stopsSearch(own: Incident) =
+        !isFree(own) && (s.proven(own.helperKey) || own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED)
+
+    private fun helpForOthers(own: Incident) = if (isFree(own) || stopsSearch(own)) help(own) else HelpState.NOBODY
 
     private fun take(own: Incident, handle: SessionHandle, secret: ByteArray) {
         val key = handle.peerSessionKey
@@ -387,11 +393,12 @@ internal class AskerSide(private val s: SosShared) {
                 confirmReceived(own, key)
                 own.declined -= key
                 // The first accept wins. If that helper is out of contact or late, whoever accepts now takes over.
+                val free = isFree(own) || !stopsSearch(own) && s.proven(key)
                 val wait = s.now < own.othersFirstUntilMs && key !in own.goFirst
                 when {
-                    fromHelper || isFree(own) && !wait -> take(own, handle, frame.resumeSecret)
-                    isFree(own) && own.acceptsWaiting.size < MAX_WAITING -> own.acceptsWaiting[key] = frame.resumeSecret
-                    else -> s.post(key, SosStateFrame(own.id, help(own)))
+                    fromHelper || free && !wait -> take(own, handle, frame.resumeSecret)
+                    !stopsSearch(own) && own.acceptsWaiting.size < MAX_WAITING -> own.acceptsWaiting[key] = frame.resumeSecret
+                    else -> s.post(key, SosStateFrame(own.id, helpForOthers(own)))
                 }
                 s.metrics.record("sos_accept_rx", mapOf("taken" to (own.helperKey == key)))
             }
@@ -446,7 +453,7 @@ internal class AskerSide(private val s: SosShared) {
             own.promise?.linkBack(s.now)
             confirm(own, handle)
         } else if (key in own.receivedSessions) {
-            s.post(key, wordsFrame(own), SosStateFrame(own.id, help(own)))
+            s.post(key, wordsFrame(own), SosStateFrame(own.id, helpForOthers(own)))
             // It may now be known by a new short ID. It has still been asked.
             own.asked.getOrPut(handle.peerShortIdHex) { Asked(handle.capabilities.receiving, s.now) }.also { it.sessionKey = key; it.confirmed = true }
         }
@@ -483,13 +490,14 @@ internal class AskerSide(private val s: SosShared) {
             return
         }
         val help = help(own)
-        if (help != own.toldHelp) {
-            own.toldHelp = help
+        val forOthers = helpForOthers(own)
+        if (forOthers != own.toldHelp) {
+            own.toldHelp = forOthers
             // Everyone else sees "Someone is coming", or that the place is free again.
-            own.askedSessions.filter { it != own.helperKey }.forEach { s.post(it, SosStateFrame(own.id, help)) }
+            own.askedSessions.filter { it != own.helperKey }.forEach { s.post(it, SosStateFrame(own.id, forOthers)) }
             save(own)
         }
-        signal.value = SosSignal(true, help, own.startedAtMs)
+        signal.value = SosSignal(true, forOthers, own.startedAtMs)
         state.value = OutgoingSosState(
             sosIdHex = own.hex,
             words = own.words,
@@ -498,7 +506,7 @@ internal class AskerSide(private val s: SosShared) {
             helper = own.promise?.stateAt(s.now),
             askedCount = own.asked.values.count { it.confirmed },
             declinedCount = own.declined.size,
-            quiet = help == HelpState.NOBODY && s.now - own.askingSinceMs >= s.plan.sosAskingMs,
+            quiet = !stopsSearch(own) && forOthers == HelpState.NOBODY && s.now - own.askingSinceMs >= s.plan.sosAskingMs,
             trust = own.trust,
             shortAuthString = own.code?.code,
             chat = own.chat.toList(),

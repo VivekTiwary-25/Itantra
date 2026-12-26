@@ -48,6 +48,9 @@ internal class SosShared(
 
     val now: Long get() = clock.elapsedMs()
 
+    /** Always true while passes are not required. Never judges the person, only the app. */
+    fun proven(key: String?): Boolean = !plan.passEnforcement || key != null && people.isRealApp(key)
+
     fun session(key: String?): SessionHandle? = key?.let { k -> radio.sessions().firstOrNull { it.peerSessionKey == k } }
 
     /**

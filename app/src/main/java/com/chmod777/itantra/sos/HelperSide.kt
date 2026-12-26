@@ -60,6 +60,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var waitForTagUntilMs: Long? = null
         var blocked = false
         var realApp = false
+        /** Announced with the shared alarm only, for want of a pass. */
+        var announcedUnproven = false
         var endedWallMs: Long? = null
         val chat = ArrayList<SosChatLine>()
         var chatSequence = 0L
@@ -199,7 +201,12 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val now = s.now
         val heard = s.radio.nearby().associateBy { it.shortIdHex }
         val linked = s.radio.sessions().map { it.peerSessionKey }.toSet()
-        entries.values.filter { e -> e.waitForTagUntilMs.let { it != null && now >= it } }.forEach(::announce)
+        entries.values.filter { e -> e.waitForTagUntilMs.let { it != null && (now >= it || e.personKey != null && proven(e)) } }.forEach(::announce)
+        // A pass can take a while. One that comes late earns the SOS its own alarm after all.
+        entries.values.filter { it.announcedUnproven && it.visible && proven(it) }.forEach {
+            it.announcedUnproven = false
+            ask(it, "/pass")
+        }
         entries.values.filter { it.isOpen }.forEach { e ->
             val phone = e.shortId?.let { heard[it] }
             e.signal = phone?.signalDbm?.let { SignalBand.of(it, s.plan) }
@@ -296,7 +303,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.personKey = tag
                 e.blocked = s.people.isBlocked(tag)
                 if (e.blocked) leave(hex)
-                if (e.waitForTagUntilMs != null) announce(e) else save(e)
+                if (e.waitForTagUntilMs != null && (e.blocked || proven(e))) announce(e) else save(e)
             }
             is SosSyncFrame -> if (e.phase == Phase.ACTIVE && syncs.tryAcquire(key, s.now)) {
                 e.chat.filter { it.fromMe && it.sequence >= frame.nextSequence }.forEach { s.post(key, chatFrame(e, it)) }
@@ -356,7 +363,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         e.round = frame.round
         val asksForTag = e.personKey == null && askForTag(e, handle)
         if (known == null) {
-            if (!asksForTag) announce(e) else e.waitForTagUntilMs = s.now + s.plan.blockTagWaitMs
+            if (!asksForTag && proven(e)) announce(e) else e.waitForTagUntilMs = s.now + s.plan.blockTagWaitMs
         } else if (again && e.visible) ask(e)
         save(e)
         publish()
@@ -393,9 +400,14 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         save(e)
     }
 
-    private fun ask(e: Entry) {
-        if (e.phase == Phase.OFFERED) s.events.tryEmit(SosEvent.Asked(e.hex, "${e.hex}/${e.round}", e.personKey))
+    private fun ask(e: Entry, more: String = "") {
+        if (e.phase != Phase.OFFERED) return
+        val proven = proven(e)
+        if (!proven) e.announcedUnproven = true
+        s.events.tryEmit(SosEvent.Asked(e.hex, "${e.hex}/${e.round}$more", e.personKey, proven))
     }
+
+    private fun proven(e: Entry) = e.realApp || s.proven(e.sessionKey)
 
     private fun onConfirm(e: Entry, handle: SessionHandle) {
         when (e.phase) {
@@ -447,7 +459,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         if (wasCovered && (help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT) && e.phase == Phase.OFFERED && e.visible &&
             (ring || signalRings.tryAcquire(e.hex, s.now))
         ) {
-            s.events.tryEmit(SosEvent.NeedsHelpAgain(e.hex))
+            s.events.tryEmit(SosEvent.NeedsHelpAgain(e.hex, proven(e)))
         }
     }
 

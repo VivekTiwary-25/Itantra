@@ -12,6 +12,7 @@ import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.TombstoneV1
 import com.chmod777.itantra.protocol.WantEntry
 import com.chmod777.itantra.protocol.WantMode
+import com.chmod777.itantra.rules.Carry
 import com.chmod777.itantra.session.FrameSink
 import com.chmod777.itantra.testing.FakeClock
 import com.chmod777.itantra.testing.InMemoryDtnStore
@@ -77,6 +78,30 @@ class DtnScenarioTest {
         vivek.trust(rahul)
         rahul.trust(vivek)
         return Triple(vivek, relay, rahul)
+    }
+
+    @Test
+    fun aPhoneThatStopsCarryingStillGetsAndSendsItsOwn() {
+        val (vivek, relay, rahul) = trustedPair()
+        val out = vivek.node.createMessage(rahul.identity.nodeId, "first", "en")
+        relay.node.setCarry(Carry.NOTHING_NEW)
+        meet(vivek, relay)
+        assertTrue("nothing new is taken", relay.node.storedBundles().isEmpty())
+        relay.node.setCarry(Carry.YES)
+        meet(vivek, relay)
+        assertEquals(1, relay.copies(out.bundleId).size)
+        relay.node.setCarry(Carry.NOTHING_NEW)
+        assertEquals("what it has it still hands over", 1, relay.copies(out.bundleId).size)
+        // Out of space: other people's messages go, its own unsent one stays.
+        relay.trust(rahul)
+        rahul.trust(relay)
+        val own = relay.node.createMessage(rahul.identity.nodeId, "mine", "en")
+        relay.node.setCarry(Carry.NOTHING)
+        assertTrue(relay.copies(out.bundleId).isEmpty())
+        assertEquals(1, relay.copies(own.bundleId).size)
+        rahul.node.setCarry(Carry.NOTHING)
+        meet(relay, rahul)
+        assertEquals("its own messages come and go as always", listOf("mine"), rahul.delivered.map { it.text })
     }
 
     @Test

@@ -1,12 +1,13 @@
 package com.chmod777.itantra.service
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.annotation.SuppressLint
+import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -14,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.chmod777.itantra.crypto.NoiseStaticKey
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.dtn.BundleOrigin
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.dtn.DtnNode
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
@@ -26,6 +28,9 @@ import com.chmod777.itantra.people.BlockTags
 import com.chmod777.itantra.people.PeopleManager
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.Carry
+import com.chmod777.itantra.rules.CarryRules
+import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.RadioAction
 import com.chmod777.itantra.rules.RadioPlan
 import com.chmod777.itantra.rules.RadioStatus
@@ -38,6 +43,7 @@ import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.ble.BleLinkManager
 import com.chmod777.itantra.transport.rfcomm.RfcommLinkConnector
+import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +59,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.File
 
 /** Android clocks (spec §30, audit #8). */
 class AndroidDtnClock(private val context: Context) : DtnClock {
@@ -92,7 +97,9 @@ class RadioSession(
     val benchmark = BenchmarkRunner(probes, metrics.file.parentFile!!, metrics.deviceLabel, metrics.runId)
 
     init {
-        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos, people), staticKey, capabilities())
+        core = NetworkingCore(scope, dtn, config, clock, metrics, listOf(probes, sos, people), staticKey, capabilities()) {
+            !PlanConfig.DEFAULT.passEnforcement || it in people.realAppSessions.value
+        }
     }
 
     suspend fun start() {
@@ -104,7 +111,9 @@ class RadioSession(
         scope.launch {
             // Listening costs the most battery, so it is only brisk while there is something to hand over.
             while (isActive) {
-                ble.busy = NetworkingRuntime.appOpen || dtn.storedBundles().isNotEmpty()
+                val carry = NetworkingRuntime.checkCarry()
+                // With a low battery only this phone's own messages are worth the extra listening.
+                ble.busy = NetworkingRuntime.appOpen || dtn.storedBundles().any { carry == Carry.YES || it.origin == BundleOrigin.LOCAL }
                 delay(BUSY_CHECK_MS)
             }
         }
@@ -226,6 +235,15 @@ object NetworkingRuntime {
                 delay(config.expirySweepIntervalMs)
             }
         }
+    }
+
+    private val carryRules = CarryRules(PlanConfig.DEFAULT)
+
+    /** Other people's messages are the first thing to give up when battery or space runs low. */
+    internal fun checkCarry(): Carry {
+        val battery = app.getSystemService(BatteryManager::class.java)
+        val percent = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 }
+        return carryRules.decide(percent, battery?.isCharging == true, app.filesDir.usableSpace).also(dtn::setCarry)
     }
 
     /** Survives clearing the app's data and reinstalling it, but not a factory reset or another signing key. */

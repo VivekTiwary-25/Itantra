@@ -172,6 +172,23 @@ data class PlanConfig(
     /** ...and after this long the session ends by itself. */
     val liveEndMs: Long = 10 * MINUTE,
 
+    // --- Pass enforcement ---
+    /**
+     * OFF: an app without a pass is marked "App not verified" and nothing else changes. ON: no pass means no
+     * chat and no carrying of messages, and an SOS from such an app shares one alarm with all others like it.
+     * Turning it on is a decision about real people's phones, and only right once all of them have a pass.
+     */
+    val passEnforcement: Boolean = false,
+    val unprovenAlarmGapMs: Long = 10 * MINUTE,
+    /** Open SOS without a pass shown one by one. The rest are one line. */
+    val unprovenShown: Int = 10,
+
+    // --- Carrying other people's messages ---
+    val carryBatteryLow: Int = 15,
+    val carryBatteryFine: Int = 20,
+    val carryStopBelowBytes: Long = 300_000_000,
+    val carryDropBelowBytes: Long = 100_000_000,
+
     // --- The 6-digit code ---
     /** Each run gives someone in the middle one blind guess, so the number of runs is bounded. */
     val maxCodeRunsPerSos: Int = 30,

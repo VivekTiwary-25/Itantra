@@ -75,6 +75,8 @@ class SosWorld(
 ) {
     val clock = FakeClock()
     val phones = mutableListOf<Phone>()
+    /** Phones whose app shows no pass. Only for a world without [withPeople], where every other phone shows one. */
+    val unproven = mutableSetOf<Phone>()
     private var links = 0
     /** Set false to connect phones by hand with [link]. */
     var autoConnect = true
@@ -139,7 +141,9 @@ class SosWorld(
                 passCheck,
             )
             scope.launch { people.wants.collect { connect(it) } }
-            val forSos = if (!withPeople) SosPeople.None else object : SosPeople {
+            val forSos = if (!withPeople) object : SosPeople by SosPeople.None {
+                override fun isRealApp(sessionKey: String) = phones.any { it.sessionKey == sessionKey && it !in unproven }
+            } else object : SosPeople {
                 override fun keyFor(channel: ByteArray) = tags.keyFor(channel)
                 override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray) = tags.tagFor(receiver, signature, channel)
                 override fun isBlocked(tagHex: String) = blocks.isBlocked(tagHex)

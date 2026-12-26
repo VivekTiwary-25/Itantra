@@ -102,8 +102,8 @@ object AlertCenter {
     private fun onSosEvent(event: SosEvent) {
         val now = SystemClock.elapsedRealtime()
         when (event) {
-            is SosEvent.Asked -> newSos(event.alertKey, event.personKey ?: event.sosIdHex, now)
-            is SosEvent.NeedsHelpAgain -> newSos("${event.sosIdHex}/${again++}", personOf(event.sosIdHex), now)
+            is SosEvent.Asked -> newSos(event.alertKey, event.personKey ?: event.sosIdHex, event.proven, now)
+            is SosEvent.NeedsHelpAgain -> newSos("${event.sosIdHex}/${again++}", personOf(event.sosIdHex), event.proven, now)
             is SosEvent.HelperAccepted -> chatCard(event.sosIdHex, "Someone is coming", "They accepted your SOS.", mine = true)
             is SosEvent.HelperGone -> chatCard(event.sosIdHex, "Your helper is not coming", "Asking other people again.", mine = true)
             is SosEvent.ChatLine -> if (!event.line.fromMe) {
@@ -118,10 +118,10 @@ object AlertCenter {
     private fun personOf(sosIdHex: String) =
         NetworkingRuntime.sos.incomingOffers.value.firstOrNull { it.sosIdHex == sosIdHex }?.personKey ?: sosIdHex
 
-    private fun newSos(alertKey: String, person: String, now: Long) {
+    private fun newSos(alertKey: String, person: String, proven: Boolean, now: Long) {
         val sos = NetworkingRuntime.sos
         if (sos.receiving == SosReceiving.OFF) return
-        desk.onSos(alertKey, person, sos.receiving, sos.helpingSomeone, listOnScreen = onScreen == OnScreen.SosList, now)
+        desk.onSos(alertKey, person, sos.receiving, sos.helpingSomeone, listOnScreen = onScreen == OnScreen.SosList, now, proven)
         sosCardWanted = onScreen != OnScreen.SosList
         showSosCard(sos.incomingOffers.value)
     }

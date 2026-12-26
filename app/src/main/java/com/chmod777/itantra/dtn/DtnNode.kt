@@ -19,6 +19,7 @@ import com.chmod777.itantra.protocol.TombstoneV1
 import com.chmod777.itantra.protocol.WantEntry
 import com.chmod777.itantra.protocol.WantMode
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
+import com.chmod777.itantra.rules.Carry
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -81,6 +82,24 @@ class DtnNode(
     private val router = SprayRouter(config)
     private val mutableEvents = MutableSharedFlow<DtnEvent>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<DtnEvent> = mutableEvents
+
+    @Volatile private var carry = Carry.YES
+
+    /** Own messages, in either direction, are never affected. */
+    fun setCarry(next: Carry) {
+        if (next == carry) return
+        carry = next
+        if (next != Carry.NOTHING) return
+        synchronized(lock) {
+            store.transaction {
+                store.allBundles().filter { it.origin == BundleOrigin.RELAY }.forEach {
+                    store.deleteBundle(it.storageKey)
+                    emit(DtnEvent.BundleRemoved(it.storageKey.take(8), "low on space"))
+                }
+            }
+        }
+        emit(DtnEvent.StoreChanged)
+    }
 
     val localNodeId: ByteArray get() = identity.nodeId
 
@@ -187,7 +206,7 @@ class DtnNode(
             val isForMe = crypto.matchDestinationTag(identity, contactList, summary.bundleId, summary.destinationTag) != null
             val mode = when {
                 isForMe -> WantMode.DESTINATION
-                router.shouldRequestRelay(summary) && hasRoomFor(summary.payloadSize.toLong(), budget.peerSessionKey) -> WantMode.RELAY
+                carry == Carry.YES && router.shouldRequestRelay(summary) && hasRoomFor(summary.payloadSize.toLong(), budget.peerSessionKey) -> WantMode.RELAY
                 else -> null
             } ?: continue
             wants += WantEntry(summary.bundleId, summary.ciphertextHash, mode)

@@ -82,10 +82,10 @@ data class IncomingSos(
 
 /** Things that may deserve a sound or a card. The state flows carry everything else. */
 sealed interface SosEvent {
-    /** [alertKey] differs when the sender asks loudly again. */
-    data class Asked(val sosIdHex: String, val alertKey: String, val personKey: String?) : SosEvent
+    /** [alertKey] differs when the sender asks loudly again. Not [proven]: no pass, while passes are required. */
+    data class Asked(val sosIdHex: String, val alertKey: String, val personKey: String?, val proven: Boolean = true) : SosEvent
     /** Someone was coming and no longer is. */
-    data class NeedsHelpAgain(val sosIdHex: String) : SosEvent
+    data class NeedsHelpAgain(val sosIdHex: String, val proven: Boolean = true) : SosEvent
     data class ChatLine(val sosIdHex: String, val line: SosChatLine) : SosEvent
     data class HelperAccepted(val sosIdHex: String) : SosEvent
     data class HelperGone(val sosIdHex: String) : SosEvent

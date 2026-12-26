@@ -52,7 +52,7 @@ class ThreeNodeIntegrationTest {
         override fun monotonicNs() = System.nanoTime()
     }
 
-    inner class Node(val name: String, val shortId: ByteArray, receiving: SosReceiving = SosReceiving.OFF) {
+    inner class Node(val name: String, val shortId: ByteArray, receiving: SosReceiving = SosReceiving.OFF, mayTalk: (String) -> Boolean = { true }) {
         val identity = LocalIdentity.generate(name)
         val contacts = InMemoryTrustedContactStore()
         val store = InMemoryDtnStore()
@@ -67,7 +67,7 @@ class ThreeNodeIntegrationTest {
 
         init {
             core = NetworkingCore(scope, dtn, config, clock, MetricsSink.NONE, listOf(probes, sos), com.chmod777.itantra.crypto.NoiseStaticKey.generate(),
-                PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(receiving)))
+                PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(receiving)), mayTalk)
             core.start()
             scope.launch { dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect { delivered += it.message.text } }
         }
@@ -112,6 +112,27 @@ class ThreeNodeIntegrationTest {
         assertTrue(b.dtn.deliveredMessages().isEmpty())
         delay(300)
         assertEquals(1, c.dtn.deliveredMessages().size)
+    }
+
+    @Test
+    fun withoutAPassThereIsNoChatAndNoCarryingButAnSosStillWorks() = runBlocking<Unit> {
+        val proven = java.util.concurrent.atomic.AtomicBoolean(false)
+        val a = Node("A", ByteArray(8) { 1 })
+        val b = Node("B", ByteArray(8) { 2 }, SosReceiving.NORMAL, mayTalk = { proven.get() })
+        a.trust(b)
+        b.trust(a)
+        a.dtn.createMessage(b.identity.nodeId, "hello", "en")
+        connect(a, b)
+        waitFor("session up") { a.core.sessions.value.size == 1 && b.core.sessions.value.size == 1 }
+        a.sos.startSos(null, "en")
+        waitFor("the SOS arrives") { b.sos.incomingOffers.value.isNotEmpty() }
+        delay(400)
+        assertTrue("no chat", b.delivered.isEmpty())
+        assertTrue("nothing carried", b.dtn.storedBundles().isEmpty())
+        // The pass is accepted. What waited meanwhile is not lost.
+        proven.set(true)
+        a.sos.cancelSos()
+        waitFor("then it arrives", timeoutMs = 3_000) { b.delivered.toList() == listOf("hello") }
     }
 
     @Test

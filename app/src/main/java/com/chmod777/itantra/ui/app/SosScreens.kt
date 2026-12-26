@@ -1,16 +1,5 @@
 package com.chmod777.itantra.ui.app
 
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material3.AlertDialog
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.text.style.TextOverflow
-import com.chmod777.itantra.rules.HelpState
-import com.chmod777.itantra.rules.RadioStatus
-import com.chmod777.itantra.rules.SignalBand
-import com.chmod777.itantra.service.AlertCenter
-import com.chmod777.itantra.sos.SavedSos
 import android.os.SystemClock
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,14 +34,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,13 +58,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chmod777.itantra.protocol.SosCategory
+import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SignalBand
+import com.chmod777.itantra.rules.foldUnproven
+import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.sos.HelperPromise
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.OutgoingSosState
+import com.chmod777.itantra.sos.SavedSos
 import com.chmod777.itantra.sos.SosChatLine
 import com.chmod777.itantra.sos.SosTrustState
 import kotlinx.coroutines.delay
@@ -517,6 +518,11 @@ internal fun IncomingSosScreen(
     modifier: Modifier = Modifier,
 ) {
     val open = offers.filter { it.isOpen }
+    var showAll by remember { mutableStateOf(false) }
+    val rules = PlanConfig.DEFAULT
+    // Nobody is dropped. The one this phone is helping always shows.
+    val (shown, folded) = if (!rules.passEnforcement || showAll) open to 0
+        else foldUnproven(open, rules.unprovenShown) { it.realApp || it.phase != IncomingSos.Phase.OFFERED }
     var problem by remember { mutableStateOf<String?>(null) }
     var blocking by remember { mutableStateOf<IncomingSos?>(null) }
     var isMuted by remember(muted) { mutableStateOf(muted) }
@@ -540,8 +546,14 @@ internal fun IncomingSosScreen(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 60.dp)
                 )
             }
-            items(open, key = { it.sosIdHex }) { offer ->
+            items(shown, key = { it.sosIdHex }) { offer ->
                 OfferCard(offer, onAccept = { problem = onAccept(offer) }, onDecline = { onDecline(offer) }, onOpen = { onOpen(offer) }, onBlock = { blocking = offer })
+            }
+            if (folded > 0) item {
+                Text(
+                    "$folded more from apps that are not verified. Tap to show them.", color = Ink.muted, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Ink.surface).clickable { showAll = true }.padding(16.dp)
+                )
             }
         }
         ActionRow {
