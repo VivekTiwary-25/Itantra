@@ -54,7 +54,7 @@ import com.chmod777.itantra.rules.WheelTime
 import com.chmod777.itantra.rules.inWords
 import com.chmod777.itantra.service.AlertCenter
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 
 /** Whether times count to twelve: the user's own choice, or else what the phone does. */
 @Composable
@@ -130,8 +130,9 @@ private fun DigitWheel(wheel: WheelTime.Wheel, modifier: Modifier, onTurned: (In
     // Another wheel can change this one: with a 2 in front of the hour, a 7 becomes a 3.
     LaunchedEffect(wheel.options, wheel.chosen) { if (!list.isScrollInProgress && list.firstVisibleItemIndex != wheel.chosen) list.scrollToItem(wheel.chosen) }
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.drop(1).filter { !it }.collect {
-            val at = middle.coerceIn(shown.options.indices)
+        // Where it came to rest. A jump can begin and end between two looks, so the place counts and not the movement.
+        snapshotFlow { if (list.isScrollInProgress) null else middle }.drop(1).filterNotNull().collect {
+            val at = it.coerceIn(shown.options.indices)
             if (at != shown.chosen) turned(at)
         }
     }

@@ -13,6 +13,7 @@ import com.chmod777.itantra.metrics.BenchmarkParams
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.service.MeshService
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.service.SoundPlayer
 import com.chmod777.itantra.session.SessionFaultInjection
@@ -21,6 +22,7 @@ import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.voice.Ears
+import com.chmod777.itantra.voice.DictationSession
 import com.chmod777.itantra.voice.LiveSession
 import com.chmod777.itantra.voice.PhoneMicrophone
 import kotlinx.coroutines.Dispatchers
@@ -284,6 +286,10 @@ class ValidationReceiver : BroadcastReceiver() {
                 "live_ended" to LiveSession.ended.value?.why,
                 "live_mic" to LiveSession.speaking.value,
                 "live_problem" to LiveSession.problem.value,
+                "dictating" to DictationSession.listening,
+                "words" to DictationSession.text.length,
+                "sends_in" to DictationSession.sendsInMs(true),
+                "hears_away" to MeshService.hearsInBackground,
                 "last_text" to NetworkingRuntime.dtn.deliveredMessages().firstOrNull()?.text?.take(80),
                 "unread" to NetworkingRuntime.dtn.deliveredMessages().count { it.innerMessageId.toHex() !in AlertCenter.read.ids.value },
                 "sos_out" to NetworkingRuntime.sos.outgoing.value?.let { "${it.help}:asked=${it.askedCount}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}:declined=${it.declinedCount}" },

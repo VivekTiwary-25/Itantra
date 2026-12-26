@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -404,7 +405,7 @@ internal class AppState(
 
     // ---- trust: adding, naming and removing contacts ---------------------------------
 
-    var contacts by mutableStateOf(emptyList<TrustedContact>())
+    var contacts by mutableStateOf(emptyList<TrustedContact>(), neverEqualPolicy())
         private set
 
     val selfIdentity: LocalIdentity? get() = NetworkingRuntime.identity.value

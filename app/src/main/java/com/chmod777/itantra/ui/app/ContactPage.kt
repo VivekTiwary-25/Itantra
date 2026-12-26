@@ -116,7 +116,7 @@ internal fun ContactPage(
                     keyboardActions = KeyboardActions(onDone = { save() }),
                     modifier = Modifier.weight(1f).padding(vertical = 18.dp).semantics { contentDescription = "Name" }
                 )
-                if (changed) TextButton(onClick = ::save) { Text("SAVE", color = Ink.gold, fontWeight = FontWeight.SemiBold) }
+                if (changed) TextButton(onClick = { save() }) { Text("SAVE", color = Ink.gold, fontWeight = FontWeight.SemiBold) }
                 else Icon(Icons.Rounded.Edit, contentDescription = null, tint = Ink.quiet, modifier = Modifier.padding(end = 10.dp).size(18.dp))
             }
             Spacer(Modifier.height(10.dp))

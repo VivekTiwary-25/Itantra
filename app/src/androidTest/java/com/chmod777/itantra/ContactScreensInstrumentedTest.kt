@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +37,7 @@ import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.DayWindow
 import com.chmod777.itantra.rules.SetupProgress
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.ui.app.ContactPage
 import com.chmod777.itantra.ui.app.ContactSoundPage
 import com.chmod777.itantra.ui.app.HoursRow
@@ -68,7 +70,8 @@ class ContactScreensInstrumentedTest {
     @Test
     fun theContactPageHasEverythingAboutOnePerson() {
         val done = mutableListOf<String>()
-        var contact by mutableStateOf(asha())
+        // Two contacts with the same key count as equal, whatever their names are.
+        var contact by mutableStateOf(asha(), neverEqualPolicy())
         screen.setContent {
             ItantraTheme {
                 ContactPage(
@@ -91,6 +94,24 @@ class ContactScreensInstrumentedTest {
         screen.onNodeWithText("Delete").performScrollTo().performClick()
         screen.onNodeWithText("Keep").performClick()
         assertEquals(listOf("name Asha at home", "message", "call", "sounds"), done)
+    }
+
+    @Test
+    fun aNewNameIsSeenAtOnceOnThePageAndInTheList() {
+        NetworkingRuntime.database.upsert(asha())
+        val stack = mutableStateListOf<Route>(Route.Main)
+        try {
+            screen.setContent { ItantraTheme { ITantraApp(stack) } }
+            screen.waitForIdle()
+            screen.runOnIdle { while (stack.size > 1) stack.removeAt(stack.lastIndex); stack.add(Route.Settings); stack.add(Route.Contact("01".repeat(16))) }
+            screen.onNode(hasSetTextAction()).performTextReplacement("Asha at home")
+            screen.onNodeWithText("SAVE").performClick()
+            screen.onNodeWithText("SAVE").assertDoesNotExist()
+            screen.runOnIdle { stack.removeAt(stack.lastIndex) }
+            screen.onNodeWithText("Asha at home").performScrollTo().assertIsDisplayed()
+        } finally {
+            NetworkingRuntime.database.remove(ByteArray(16) { 1 })
+        }
     }
 
     @Test

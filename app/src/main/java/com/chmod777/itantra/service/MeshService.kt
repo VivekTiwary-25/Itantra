@@ -132,6 +132,15 @@ class MeshService : Service() {
                 setShowBadge(false)
             },
         )
+        // Silent like the other one, but on top of the list and open, so that its button is in sight.
+        notificationManager().createNotificationChannel(
+            NotificationChannel(MICROPHONE_CHANNEL_ID, "Microphone is on", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Shown while you dictate or talk live, also when another app is in front"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            },
+        )
         // The channel of older versions.
         notificationManager().deleteNotificationChannel("emergency_mode")
         // Before Android 11 a service like this one may always use the microphone.
@@ -163,10 +172,10 @@ class MeshService : Service() {
         if (DictationSession.open.value) {
             val back = PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             val stop = PendingIntent.getService(this, 6, Intent(this, MeshService::class.java).setAction(ACTION_STOP_DICTATION), PendingIntent.FLAG_IMMUTABLE)
-            return NotificationCompat.Builder(this, CHANNEL_ID)
+            return NotificationCompat.Builder(this, MICROPHONE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_itantra)
                 .setContentTitle("iTantra is writing down what you say")
-                .setContentText("Your microphone is on. Nothing is sent until you are back. Tap to go back.")
+                .setContentText("The microphone is on. Nothing is sent until you are back.")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(back)
@@ -178,7 +187,7 @@ class MeshService : Service() {
             val name = NetworkingRuntime.database.all().firstOrNull { it.nodeId.toHex() == person }?.localName ?: "someone"
             val back = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).putExtra(AlertCenter.EXTRA_OPEN, AlertCenter.OPEN_LIVE).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             val leave = PendingIntent.getService(this, 3, Intent(this, MeshService::class.java).setAction(ACTION_LEAVE_LIVE), PendingIntent.FLAG_IMMUTABLE)
-            return NotificationCompat.Builder(this, CHANNEL_ID)
+            return NotificationCompat.Builder(this, MICROPHONE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_itantra)
                 .setContentTitle(if (LiveSession.state.value is LiveState.Open) "Live with $name" else "Calling $name")
                 .setContentText("Your microphone may be on. Tap to go back.")
@@ -208,6 +217,7 @@ class MeshService : Service() {
         private const val ACTION_STOP_DICTATION = "com.chmod777.itantra.action.STOP_DICTATION"
         private const val ACTION_SWIPED = "com.chmod777.itantra.action.STATUS_SWIPED"
         private const val CHANNEL_ID = "itantra_on"
+        private const val MICROPHONE_CHANNEL_ID = "microphone_on"
         private const val NOTIFICATION_ID = 7001
 
         @Volatile private var up = false
