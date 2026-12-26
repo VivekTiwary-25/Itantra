@@ -53,5 +53,7 @@ private fun title(licence: String) = when (licence) {
     "mit" -> "MIT licence"
     "apache-2.0" -> "Apache licence 2.0"
     "cc-by-4.0" -> "Creative Commons Attribution 4.0"
+    "unicode" -> "Unicode licence"
+    "cmudict" -> "CMU dictionary licence"
     else -> licence
 }

@@ -37,6 +37,9 @@ class SpeechEngine(context: Context) {
         ttsHelper.speak(text, languageCode)
     }
 
+    /** Loads the voice ahead of the first sentence. Blocks for some seconds. */
+    fun prepareVoice(languageCode: String) = ttsHelper.prepare(languageCode)
+
     /** Safe from any thread, also while [speak] is running. */
     fun stopSpeaking() = ttsHelper.stopSpeaking()
 

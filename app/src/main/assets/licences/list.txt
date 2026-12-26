@@ -10,3 +10,13 @@ ZXing | Draws and reads QR codes | Copyright ZXing authors | apache-2.0
 ZXing Android Embedded | Camera screen for QR codes | Copyright ZXing authors, Journey Mobile | apache-2.0
 Kotlin and kotlinx.coroutines | Programming language and tools | Copyright JetBrains s.r.o. and Kotlin contributors | apache-2.0
 AndroidX and Jetpack Compose | Screens | Copyright The Android Open Source Project | apache-2.0
+Indic Tiny TTS voices | The ten voices that read aloud | By Sulabh Katiyar (huggingface.co/sulabhkatiyar). Changed: converted to ONNX, voice tempo built in, weights stored at half precision | cc-by-4.0
+Rasa dataset | Recordings that nine of the voices learned from | By AI4Bharat (Praveen Srinivasa Varadhan, Ashwin Sankar, Giri Raju, Mitesh M. Khapra, INTERSPEECH 2024) | cc-by-4.0
+LIMMITS 2024 / SYSPIN | Recordings that the English, Kannada and Marathi voices learned from | Copyright (c) Indian Institute of Science, Bangalore, SPIRE Lab | cc-by-4.0
+Vocos | Turns the voices into sound | Copyright (c) 2023 Charactr Inc. Changed: weights stored at half precision | mit
+Matcha-TTS | Design of the voices | Copyright (c) 2023 Shivam Mehta | mit
+indic-tiny-tts | Reads numbers and Latin words aloud | Copyright (c) 2026 Sulabh Katiyar | mit
+indic-numtowords | Number words in Indian languages | Copyright (c) 2022 AI4Bharat | mit
+IndicXlit | Latin words in Indian scripts | Copyright (c) 2022 AI4Bharat | mit
+CMU Pronouncing Dictionary | How English words are said | Copyright (C) 1993-2015 Carnegie Mellon University | cmudict
+Unicode CLDR | Names of days, months and units | Copyright (c) 2015-2024 Unicode, Inc. | unicode

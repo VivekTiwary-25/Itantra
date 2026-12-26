@@ -37,6 +37,10 @@ android {
     buildFeatures {
         compose = true
     }
+    // Packed as they are: they hardly shrink, and the engine reads them faster.
+    androidResources {
+        noCompress += listOf("onnx", "bin")
+    }
     // The speech files are about 1 GB and not in git. tools/stage_speech_files.py puts them in one
     // folder; name it with -PspeechFiles=<folder> or in ~/.gradle/gradle.properties. Without it the app
     // builds and runs, but has no speech in it beyond what is in src/main/assets.
@@ -53,7 +57,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(files("libs/sherpa-onnx-1.13.7.aar"))
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.tink.android)
     implementation(libs.noise.java)

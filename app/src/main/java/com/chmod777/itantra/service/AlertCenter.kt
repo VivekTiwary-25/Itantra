@@ -212,14 +212,22 @@ object AlertCenter {
 
     // ------------------------------------------------------------------ messages
 
+    /** What each person last wrote in, since the app started. */
+    private val languages = HashMap<String, String>()
+
+    /** Loading a voice takes seconds, so it starts while the chime or the ringing is still heard. */
+    private fun prepareVoice(language: String) { main.launch(Dispatchers.Default) { CaptureSession.speech.prepareVoice(language) } }
+
     private fun onMessage(event: DtnEvent.MessageDelivered) {
         val message = event.message
         val name = event.from.localName
         val person = message.senderNodeId.toHex()
         val id = message.innerMessageId.toHex()
         texts[id] = message.text to message.language
+        languages[person] = message.language
         if (event.liveIdHex != null && LiveSession.onSaid(person, event.liveIdHex, event.directPeer)) {
             // Both said yes to hearing each other. No card, no limit, no quiet hours.
+            prepareVoice(message.language)
             desk.say(person, id, SystemClock.elapsedRealtime())
             read.mark(listOf(id))
             step()
@@ -228,6 +236,7 @@ object AlertCenter {
         val wanted = settings.forContact(person)
         val alert = alertFor(person, id, wanted, soundsSerious = wanted.ringIfSerious && soundsSerious(message))
         NetworkingRuntime.metrics.record("message_alert", mapOf("alert" to alert.name))
+        if (alert == MessageAlert.READ_ALOUD) prepareVoice(message.language)
         if (onScreen == OnScreen.Person(person)) desk.onPersonSeen(person, keepSpeaking = alert == MessageAlert.READ_ALOUD) else showPersonCard(person, name)
         if (alert == MessageAlert.PRIORITY_RING && desk.isRingingFor(person)) showPriorityCard(person, name)
         step()
@@ -298,6 +307,7 @@ object AlertCenter {
     private var invited: String? = null
 
     private fun onLive(state: LiveState) {
+        if (state is LiveState.With && state !is LiveState.Open) prepareVoice(languages[state.person] ?: LiveSession.language)
         val inviting = state as? LiveState.Invited
         if (inviting?.person == invited) return
         invited = inviting?.person
