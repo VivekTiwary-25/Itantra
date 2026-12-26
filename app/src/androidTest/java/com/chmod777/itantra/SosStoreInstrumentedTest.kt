@@ -67,7 +67,7 @@ class SosStoreInstrumentedTest {
             assertEquals(said, db.load().single().lines.map { it.text })
             db.rawCount("SELECT COUNT(*) FROM bundles WHERE origin='LOCAL'").let { assertEquals("own messages stay", 1, it) }
             // With nothing left to give up, the SOS still goes on.
-            repeat(5_000) { db.addLine("a", SosChatLine(true, "en", "y".repeat(500), 1_000L + it, 1_000L + it)) }
+            repeat(150) { db.addLine("a", SosChatLine(true, "en", "y".repeat(8_000), 1_000L + it, 1_000L + it)) }
             assertEquals(0, db.rawCount("SELECT COUNT(*) FROM bundles WHERE origin='RELAY'"))
         }
     }

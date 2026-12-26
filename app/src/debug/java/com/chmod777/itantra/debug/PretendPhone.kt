@@ -112,6 +112,7 @@ object PretendPhone {
         // Also what an earlier run left behind when the app was closed in between.
         mine.all().filter { c -> c.localName == NAME && c.nodeId.contentEquals(it?.identity?.nodeId ?: leftOver(context)) }.forEach { c ->
             mine.remove(c.nodeId)
+            context.getSharedPreferences("alert_settings", Context.MODE_PRIVATE).edit().remove("contact:" + c.nodeId.toHex()).apply()
             mine.writableDatabase.delete("delivered", "hex(sender_node_id)=?", arrayOf(c.nodeId.toHex().uppercase()))
         }
         context.deleteDatabase(FILE)
