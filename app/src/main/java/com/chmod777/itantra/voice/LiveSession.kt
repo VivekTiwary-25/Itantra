@@ -161,7 +161,7 @@ internal object LiveSession {
             pressed = false
         }
         val together = state is LiveState.Open || state is LiveState.Calling
-        NetworkingRuntime.setLivePartner(partnerSession.takeIf { together }, partnerPhone.takeIf { together }, state is LiveState.Open)
+        NetworkingRuntime.setLivePartner(partnerSession.takeIf { together }, partnerPhone.takeIf { together }, talking = state is LiveState.Open, calling = state is LiveState.Calling)
         Awake.hold("live", state is LiveState.With)
         updateMicrophone()
         if (state !is LiveState.Idle && ticking?.isActive != true) ticking = main.launch {

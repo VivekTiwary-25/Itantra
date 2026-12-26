@@ -33,6 +33,7 @@ import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.rules.Carry
 import com.chmod777.itantra.rules.CarryRules
 import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.rules.PartnerSearch
 import com.chmod777.itantra.rules.RadioAction
 import com.chmod777.itantra.rules.RadioPlan
 import com.chmod777.itantra.rules.RadioStatus
@@ -381,23 +382,35 @@ object NetworkingRuntime {
      * [announced] is the name their phone gave itself, for as long as there is no connection to it.
      * Only a connection that has shown to be theirs is protected.
      */
-    fun setLivePartner(sessionKey: String?, announced: String?, talking: Boolean) {
+    fun setLivePartner(sessionKey: String?, announced: String?, talking: Boolean, calling: Boolean) {
         live = talking
         val core = mutableSession.value?.core
         core?.inLiveSession = talking
         val next = LivePartner.next(livePartner, sessionKey != null, sessionKey?.let { core?.session(it) }?.peerShortIdHex, announced)
-        if (next == livePartner) return
+        val visits = if (calling && next.connectTo == null) lookForPartner() else emptySet<String>().also { search.stop() }
+        if (next == livePartner && visits == partnerVisits) return
         livePartner = next
+        partnerVisits = visits
         applyNeeds()
     }
 
+    /** Nobody is visited for a call while someone near needs help: they get the places. */
+    private fun lookForPartner(): Set<String> {
+        val session = mutableSession.value ?: return emptySet()
+        if (sosNeeds.first.isNotEmpty() || sosNeeds.second.isNotEmpty()) return emptySet()
+        val connected = session.core.sessionHandles().map { it.peerShortIdHex.substringBefore('~') }.toSet()
+        return search.next(session.ble.nearby().filter { it.shortIdHex !in connected }.associate { it.shortIdHex to it.signalDbm }, SystemClock.elapsedRealtime())
+    }
+
+    private val search = PartnerSearch(PlanConfig.DEFAULT)
+    @Volatile private var partnerVisits = emptySet<String>()
     @Volatile private var live = false
     @Volatile private var livePartner = LivePartner()
     @Volatile private var sosNeeds = emptySet<String>() to emptySet<String>()
 
     private fun applyNeeds() {
         val (connectTo, keep) = sosNeeds
-        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value + setOfNotNull(livePartner.connectTo), keep + setOfNotNull(livePartner.keep))
+        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value + setOfNotNull(livePartner.connectTo) + partnerVisits, keep + setOfNotNull(livePartner.keep))
     }
 
     private fun deviceLabel(): String = "${Build.MODEL.replace(' ', '_')}-${Primitives.randomBytes(2).toHex()}"

@@ -188,6 +188,9 @@ data class PlanConfig(
     // --- Live session ---
     /** An invitation rings this long. */
     val liveInviteMs: Long = 1 * MINUTE,
+    /** While calling, this many phones nearby are visited at a time until the right one is found, each for this long. */
+    val partnerVisits: Int = 2,
+    val partnerVisitMs: Long = 5 * SECOND,
     /** Each side says "still here" this often. */
     val liveBeatMs: Long = 20 * SECOND,
     /** Not heard for this long: the screen says "out of reach". */
