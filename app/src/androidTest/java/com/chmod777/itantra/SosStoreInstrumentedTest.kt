@@ -60,8 +60,12 @@ class SosStoreInstrumentedTest {
             val row = "INSERT INTO bundles(storage_key,bundle_id,immutable_blob,size,priority,copy_tokens,hop_count,age_base_ms,age_base_elapsed_ms,age_base_boot,origin,created_wall,last_updated) VALUES(?,?,zeroblob(1200),1200,0,1,0,0,0,0,?,0,0)"
             db.writableDatabase.execSQL(row, arrayOf("own", "own", "LOCAL"))
             var carried = 0
-            db.writableDatabase.maximumSize = 600_000
-            assertThrows(SQLiteFullException::class.java) { while (true) db.writableDatabase.execSQL(row, arrayOf("r$carried", "r${carried++}", "RELAY")) }
+            // The limit belongs to one connection. Set outside a transaction it lands on a reading one, and nothing is ever full.
+            db.writableDatabase.run {
+                beginTransaction()
+                try { maximumSize = 600_000; setTransactionSuccessful() } finally { endTransaction() }
+            }
+            assertThrows(SQLiteFullException::class.java) { repeat(5_000) { db.writableDatabase.execSQL(row, arrayOf("r$carried", "r${carried++}", "RELAY")) } }
             val said = List(300) { "line $it " + "x".repeat(200) }
             said.forEachIndexed { i, text -> db.addLine("a", SosChatLine(true, "en", text, i.toLong(), i.toLong())) }
             assertEquals(said, db.load().single().lines.map { it.text })
