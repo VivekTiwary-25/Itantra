@@ -171,13 +171,16 @@ class SecureSession private constructor(
 class SessionTerminatedException(message: String) : LinkClosedException(message)
 
 /**
- * Physical-validation fault switches. Both default to off and nothing in the
+ * Physical-validation fault switches. All default to off and nothing in the
  * production app sets them; only the debug-build validation receiver does, to prove
  * over a real radio that a modified or replayed Noise frame is rejected.
  */
 object SessionFaultInjection {
     @Volatile private var corruptNext = false
     @Volatile private var replayNext = false
+
+    /** Short IDs of phones to treat as out of range, so that a hop can be tried with all phones on one desk. */
+    @Volatile var outOfRange: Set<String> = emptySet()
 
     fun armCorruptNextFrame() { corruptNext = true }
     fun armReplayNextFrame() { replayNext = true }

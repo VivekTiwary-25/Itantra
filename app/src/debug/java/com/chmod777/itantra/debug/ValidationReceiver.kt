@@ -83,6 +83,11 @@ class ValidationReceiver : BroadcastReceiver() {
                 handles.forEach { it.close() }
                 write(context, "links_dropped", mapOf("count" to handles.size))
             }
+            // As if those phones were out of range. Short IDs, with commas between. Empty: everybody is in range again.
+            "out_of_range" -> {
+                SessionFaultInjection.outOfRange = intent.getStringExtra("ids").orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+                NetworkingRuntime.session.value?.core?.sessionHandles().orEmpty().filter { it.peerShortIdHex in SessionFaultInjection.outOfRange }.forEach { it.close() }
+            }
             "corrupt" -> {
                 SessionFaultInjection.armCorruptNextFrame()
                 write(context, "fault_armed", mapOf("kind" to "corrupt"))
@@ -160,7 +165,8 @@ class ValidationReceiver : BroadcastReceiver() {
     }
 
     private suspend fun onMain(work: () -> Unit) = withContext(Dispatchers.Main) { work() }
-    private fun idOf(name: String) = NetworkingRuntime.database.all().first { it.localName == name }.nodeId.toHex()
+    /** By the name in this phone's list, or by the start of the ID. */
+    private fun idOf(who: String) = NetworkingRuntime.database.all().first { it.localName == who || it.nodeId.toHex().startsWith(who) }.nodeId.toHex()
 
     /** Subscribes to DTN events so deliveries and state changes are timestamped on this phone's clock. */
     private fun arm(context: Context) {
@@ -198,7 +204,7 @@ class ValidationReceiver : BroadcastReceiver() {
     /** Queues deterministic, tagged test messages. Text = `<tag>-<n>|` + filler to the requested size. */
     private suspend fun send(context: Context, intent: Intent) {
         val to = intent.getStringExtra("to")!!
-        val contact = NetworkingRuntime.database.all().single { it.localName == to }
+        val contact = idOf(to)
         val count = intent.getIntExtra("count", 1)
         val size = intent.getIntExtra("size", 48)
         val tag = intent.getStringExtra("tag") ?: "VAL"
@@ -207,7 +213,7 @@ class ValidationReceiver : BroadcastReceiver() {
             val id = "$tag-${"%03d".format(index + 1)}"
             val head = "$id|"
             val text = head + "x".repeat((size - head.length).coerceAtLeast(1))
-            val result = ItantraNetwork.queueTrustedMessage(contact.nodeId.toHex(), text, "en")
+            val result = ItantraNetwork.queueTrustedMessage(contact, text, "en")
             write(
                 context, "queued",
                 mapOf(
@@ -247,6 +253,10 @@ class ValidationReceiver : BroadcastReceiver() {
         write(
             context, "state",
             mapOf(
+                "me" to NetworkingRuntime.identity.value?.nodeId?.toHex()?.take(12),
+                "short_id" to session?.ble?.shortId?.toHex(),
+                "linked" to session?.core?.sessionHandles()?.joinToString(";") { it.peerShortIdHex },
+                "known" to NetworkingRuntime.database.all().joinToString(";") { it.nodeId.toHex().take(12) },
                 "radio" to NetworkingRuntime.radioStatus.value,
                 "receiving" to NetworkingRuntime.receiving.value,
                 "status" to session?.ble?.status?.value?.toString(),

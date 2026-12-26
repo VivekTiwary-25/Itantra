@@ -11,6 +11,7 @@ import com.chmod777.itantra.rules.LinkSlot
 import com.chmod777.itantra.rules.LinkSlots
 import com.chmod777.itantra.rules.Pace
 import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.rules.RadioPace
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.sos.NearbyPhone
@@ -200,7 +201,7 @@ class BleLinkManager(
 
     private fun onHit(hit: ScanHit) {
         val id = hit.payload.shortId.toHex()
-        if (hit.payload.shortId.contentEquals(localShortId)) return
+        if (hit.payload.shortId.contentEquals(localShortId) || id in SessionFaultInjection.outOfRange) return
         val now = clock.elapsedMs()
         val observation = observations.compute(id) { _, existing ->
             val o = existing ?: Observation(hit, now, now).also {
@@ -306,6 +307,7 @@ class BleLinkManager(
         val peerId = link.peerSessionId.toHex()
         val existing = links[peerId]
         link.sourceKey = address ?: peerId
+        if (peerId in SessionFaultInjection.outOfRange) return link.closeAndTell()
         if (existing != null && existing.state == PeerLink.State.READY) {
             val apartMs = (link.readyAtNs - existing.readyAtNs) / 1_000_000
             val decision = policy.onDuplicate(localShortId, link.peerSessionId, existing.role, existing.readyAtNs, link.role, link.readyAtNs)
