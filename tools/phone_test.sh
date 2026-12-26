@@ -34,7 +34,7 @@ wait_for() {
   while [ $((SECONDS-t)) -lt "$5" ]; do v=$(get "$2" "$3"); echo "$v" | grep -qE "$4" && { pass "$1 ($((SECONDS-t)) s)"; return 0; }; done
   fail "$1: after $5 s $3 was '$v'"; return 1
 }
-sounds() { sh_ "$1" "cat /sdcard/Android/data/$P/files/bench/*.jsonl 2>/dev/null" | grep '"sound_start"' | grep -c "${2:-.}"; }
+sounds() { sleep 2; sh_ "$1" "cat /sdcard/Android/data/$P/files/bench/*.jsonl 2>/dev/null" | grep -a '"sound_start"' | grep -ac "${2:-.}"; }
 card() { sh_ "$1" "dumpsys notification --noredact" | grep -A60 "pkg=$P " | grep -qF "$2"; }
 volume() { sh_ "$1" "cmd media_session volume --stream $2 --get" | sed -n 's/.*volume is \([0-9]*\).*/\1/p'; }
 warm() { # A weak battery must not get hot.
@@ -61,7 +61,7 @@ for s in $PHONES; do
   warm "$s"
 done
 if [ -n "$APK" ]; then for s in $PHONES; do
-  r=$(ph "$s" install -r "$(cygpath -m "$APK" 2>/dev/null || echo "$APK")" 2>&1 | tail -1)
+  r=$(timeout 900 $ADB -s "$s" install -r "$(cygpath -m "$APK" 2>/dev/null || echo "$APK")" 2>&1 | tail -1)
   echo "$s install: $r"; echo "$r" | grep -q Success || { echo "Not installed. Nothing was removed."; exit 1; }
 done; fi
 for s in $PHONES; do
