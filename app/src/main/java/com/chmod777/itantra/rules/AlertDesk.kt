@@ -31,8 +31,8 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
 
     // ------------------------------------------------------------------ SOS
 
-    fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, listOnScreen: Boolean, nowMs: Long) {
-        ringForSos(sosRules.onSos(sosId, person, receiving, helpingSomeone, nowMs), nowMs)
+    fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, listOnScreen: Boolean, nowMs: Long, proven: Boolean = true) {
+        ringForSos(sosRules.onSos(sosId, person, receiving, helpingSomeone, nowMs, proven), nowMs)
         if (listOnScreen) onSosListSeen()
     }
 

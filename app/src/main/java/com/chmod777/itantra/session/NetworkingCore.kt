@@ -79,6 +79,8 @@ class NetworkingCore(
     /** This phone's key towards its neighbours. It says nothing about who the user is. */
     private val staticKey: NoiseStaticKey,
     capabilities: PeerCapabilities,
+    /** By session key: false while a pass is required and that phone has not shown one. An SOS never needs it. */
+    private val mayTalk: (String) -> Boolean = { true },
 ) {
     @Volatile var localCapabilities: PeerCapabilities = capabilities
     private val handshakeLimiter = SlidingWindowLimiter(60_000, config.noiseHandshakesPerPeerPerMinute)
@@ -165,6 +167,18 @@ class NetworkingCore(
                 secure.close()
             }
         }
+        suspend fun handleFrame(frame: ProtocolFrame) {
+            if (frame.type.wire < FrameType.SOS_OFFER.wire) {
+                if (!encounter.handle(frame)) throw SessionTerminatedException("peer exceeded DTN limits")
+            } else {
+                features.firstOrNull { frame.type in it.frameTypes }?.onFrame(handle, frame)
+            }
+        }
+        // Frames that came before the pass did. The other phone will not send them again soon.
+        val early = ArrayDeque<ProtocolFrame>()
+        suspend fun handleEarly() {
+            while (early.isNotEmpty() && mayTalk(handle.peerSessionKey)) handleFrame(early.removeFirst())
+        }
         var strikes = 0
         try {
             secure.incoming().collect { bytes ->
@@ -175,11 +189,14 @@ class NetworkingCore(
                     if (++strikes >= config.maxMalformedFramesPerSession) throw SessionTerminatedException("too many malformed frames")
                     return@collect
                 }
-                if (frame.type.wire < FrameType.SOS_OFFER.wire) {
-                    if (!encounter.handle(frame)) throw SessionTerminatedException("peer exceeded DTN limits")
-                } else {
-                    features.firstOrNull { frame.type in it.frameTypes }?.onFrame(handle, frame)
+                handleEarly()
+                if (frame.type.needsPass && !mayTalk(handle.peerSessionKey)) {
+                    // A bundle is only ever sent when this phone asked for it, and it asks nothing yet.
+                    if (frame.type != FrameType.BUNDLE && early.size < MAX_EARLY) early.addLast(frame)
+                    return@collect
                 }
+                handleFrame(frame)
+                handleEarly()
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -219,5 +236,11 @@ class NetworkingCore(
     fun stop() {
         storeWatcher?.cancel()
         encounters.values.forEach { (handle, _) -> scope.launch { handle.close() } }
+    }
+
+    private companion object {
+        const val MAX_EARLY = 40
+        /** Everything but an SOS and the pass itself. */
+        val FrameType.needsPass get() = this != FrameType.APP_PASS && !name.startsWith("SOS_")
     }
 }

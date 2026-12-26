@@ -19,6 +19,9 @@ class SosAlertRules(private val config: PlanConfig) {
     /** The alarm and the short tone together: at most one loud sound a minute, whichever it is. */
     private var lastLoudAt: Long? = null
     private var waitingForGap = false
+    /** SOS from apps without a pass share one sound, whoever sends them. Only used with pass enforcement on. */
+    private var lastUnprovenAt: Long? = null
+    private var unprovenWaiting = false
 
     fun muteAll(nowMs: Long) {
         mutedUntil = nowMs + config.muteAllSosMs
@@ -29,8 +32,9 @@ class SosAlertRules(private val config: PlanConfig) {
     fun isMuted(nowMs: Long) = nowMs < mutedUntil
 
     /** [person] is whatever stable thing this phone knows the sender by. */
-    fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long): SosSound {
+    fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long, proven: Boolean = true): SosSound {
         if (receiving == SosReceiving.OFF || !knownSos.add(sosId)) return SosSound.SILENT
+        if (!proven) return if (isMuted(nowMs)) SosSound.SILENT else unproven(receiving, helpingSomeone, nowMs)
         val before = lastFromPerson.put(person, nowMs)
         if (isMuted(nowMs)) return SosSound.SILENT
         return when (receiving) {
@@ -40,6 +44,32 @@ class SosAlertRules(private val config: PlanConfig) {
             }
             SosReceiving.FIRST_RESPONDER -> if (helpingSomeone) tone(nowMs) else responder(nowMs)
         }
+    }
+
+    private fun unproven(receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long): SosSound {
+        if (receiving == SosReceiving.NORMAL) {
+            if (lastUnprovenAt.let { it != null && nowMs - it < config.unprovenAlarmGapMs }) return SosSound.SILENT
+            // Not counted with the others, so that a flood of these cannot use up the sounds of real ones.
+            if (sounds.isNotEmpty() && nowMs - sounds.last() < config.sosSoundGapMs) return SosSound.SILENT
+            lastUnprovenAt = nowMs
+            return SosSound.NOTIFICATION
+        }
+        if (cycleStart != null) return SosSound.SILENT
+        unprovenWaiting = true
+        if (nowMs < unprovenDueAt()) return SosSound.SILENT // Rings from [tick], unless it is seen before.
+        return unprovenRing(nowMs, if (helpingSomeone) SosSound.SHORT_TONE else SosSound.ALARM)
+    }
+
+    private fun unprovenDueAt() = maxOf(
+        lastUnprovenAt?.plus(config.unprovenAlarmGapMs) ?: Long.MIN_VALUE,
+        lastLoudAt?.plus(config.alarmNewPeopleGapMs) ?: Long.MIN_VALUE,
+    )
+
+    private fun unprovenRing(nowMs: Long, sound: SosSound): SosSound {
+        unprovenWaiting = false
+        lastUnprovenAt = nowMs
+        lastLoudAt = nowMs
+        return sound
     }
 
     private fun normal(nowMs: Long): SosSound {
@@ -78,6 +108,7 @@ class SosAlertRules(private val config: PlanConfig) {
         cycleStart = null
         ringsInCycle = 0
         waitingForGap = false
+        unprovenWaiting = false
     }
 
     /** The user has looked at the list. */
@@ -87,7 +118,9 @@ class SosAlertRules(private val config: PlanConfig) {
     fun onAllEnded() = stopCycle()
 
     /** When [tick] next has something to do, or null. */
-    fun nextTickAt(): Long? {
+    fun nextTickAt(): Long? = listOfNotNull(provenTickAt(), if (unprovenWaiting) unprovenDueAt() else null).minOrNull()
+
+    private fun provenTickAt(): Long? {
         if (waitingForGap) return lastLoudAt!! + config.alarmNewPeopleGapMs
         val start = cycleStart ?: return null
         return start + config.alarmSecondAfterMs + (ringsInCycle - 1) * config.alarmThenEveryMs
@@ -95,16 +128,25 @@ class SosAlertRules(private val config: PlanConfig) {
 
     /** Call at [nextTickAt] or later. A late call rings once and never catches up with several. */
     fun tick(nowMs: Long): SosSound {
-        val due = nextTickAt() ?: return SosSound.SILENT
-        if (nowMs < due) return SosSound.SILENT
+        val due = provenTickAt()
+        if (due == null || nowMs < due) {
+            return if (unprovenWaiting && nowMs >= unprovenDueAt()) unprovenRing(nowMs, SosSound.ALARM) else SosSound.SILENT
+        }
         if (waitingForGap) return startCycle(nowMs)
         val start = cycleStart!!
         if (nowMs - start >= config.alarmForMs) {
             stopCycle()
             return SosSound.SILENT
         }
-        while (nextTickAt()!! <= nowMs) ringsInCycle++
+        while (provenTickAt()!! <= nowMs) ringsInCycle++
         lastLoudAt = nowMs
         return SosSound.ALARM
     }
+}
+
+/** Shows the first [max] unproven ones and says how many more there are. The order stays, and proven ones always show. */
+fun <T> foldUnproven(list: List<T>, max: Int, isProven: (T) -> Boolean): Pair<List<T>, Int> {
+    var unproven = 0
+    val shown = list.filter { isProven(it) || ++unproven <= max }
+    return shown to list.size - shown.size
 }
