@@ -343,12 +343,20 @@ class BleLinkManager(
             linkedAddresses.remove(link)
             nameIsFree(peerId)
             lastVisitMs[peerId] = clock.elapsedMs()
-            if (link.greeting) neverAnswered[peerId] = clock.elapsedMs() else neverAnswered -= peerId
+            // Two phones often connect to each other at the same moment, and one of the two connections is ended
+            // before its handshake. That says nothing about the phone: the other connection will.
+            if (!link.greeting) neverAnswered -= peerId
+            else if (!hasOther(peerId, address)) neverAnswered[peerId] = clock.elapsedMs()
             if (!links.containsKey(peerId)) sosLinks -= peerId
             publishStatus()
         }
         publishStatus()
     }
+
+    /** Another connection to the same phone is open or being made. */
+    private fun hasOther(peerId: String, address: String?): Boolean =
+        peerId in connecting || links.values.any { it.peerSessionId.toHex() == peerId } ||
+            address != null && (address in connectingAddresses || linkedAddresses.containsValue(address))
 
     /** A link that got a name of its own takes the plain one as soon as nobody else has it. */
     private fun nameIsFree(peerId: String) {

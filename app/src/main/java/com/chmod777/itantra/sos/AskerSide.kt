@@ -33,6 +33,7 @@ internal class AskerSide(private val s: SosShared) {
     private class Asked(val receiving: SosReceiving, val sinceMs: Long, val counts: Boolean = true) {
         var sessionKey: String? = null
         var offeredAtMs = 0L
+        var offered = false
         var confirmed = false
     }
 
@@ -53,6 +54,8 @@ internal class AskerSide(private val s: SosShared) {
         /** By short ID: phones chosen in this round, whether or not it has reached them yet. */
         val asked = HashMap<String, Asked>()
         val retryAt = HashMap<String, Long>()
+        /** Those of [retryAt] that were never sent the SOS, because no connection to them got that far. */
+        val neverMet = HashSet<String>()
         /** Connections that were given the SOS. Only these may answer it. */
         val askedSessions = HashSet<String>()
         /** Those of them that surely have it. */
@@ -242,14 +245,16 @@ internal class AskerSide(private val s: SosShared) {
 
     private fun ask(own: Incident, now: Long) {
         own.retryAt.values.removeAll { it <= now }
+        own.neverMet.retainAll(own.retryAt.keys)
         val heard = s.radio.nearby()
         val silentAt = heard.mapNotNull { phone -> phone.silentAtMs?.let { phone.shortIdHex to it } }.toMap()
         own.asked.entries.filter { (id, asked) ->
             !asked.confirmed && (now - asked.sinceMs >= s.plan.askReachMs || asked.sessionKey == null && (silentAt[id] ?: Long.MIN_VALUE) >= asked.sinceMs)
         }.map { it.key }.forEach {
             // It never got there, or connected and said nothing. It has not been asked, and its place goes to another at once.
-            own.asked.remove(it)
+            val asked = own.asked.remove(it)
             own.retryAt[it] = now + s.plan.askRetryMs
+            if (asked?.offered == false) own.neverMet += it else own.neverMet -= it
         }
         val sessions = s.radio.sessions()
         val byId = sessions.associateBy { it.peerShortIdHex }
@@ -261,7 +266,9 @@ internal class AskerSide(private val s: SosShared) {
         } + sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
             .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null, connected = true) }
         val declinedIds = sessions.filter { it.peerSessionKey in own.declined }.map { it.peerShortIdHex }
-        val skip = own.asked.keys + declinedIds + own.retryAt.keys + listOfNotNull(own.helperShortId, helperName(own))
+        // A phone that was only never met is asked as soon as it is connected. One that got the SOS and did not confirm it waits.
+        val wait = own.retryAt.keys.filter { it !in own.neverMet || it !in byId }
+        val skip = own.asked.keys + declinedIds + wait + listOfNotNull(own.helperShortId, helperName(own))
         val normal = own.asked.values.filter { it.receiving == SosReceiving.NORMAL && it.counts }
         val real = normal.count { it.confirmed || it.sessionKey != null || now - it.sinceMs < s.plan.askProveMs }
         // Phones that are connected already cost nothing. For the others there are only a few places.
@@ -283,6 +290,7 @@ internal class AskerSide(private val s: SosShared) {
         if (s.post(session.peerSessionKey, offer, wordsFrame(own), SosStateFrame(own.id, helpForOthers(own)))) {
             asked.sessionKey = session.peerSessionKey
             asked.offeredAtMs = s.now
+            asked.offered = true
             own.askedSessions += session.peerSessionKey
             s.metrics.record("sos_offer_tx", mapOf("link" to session.linkId))
         }

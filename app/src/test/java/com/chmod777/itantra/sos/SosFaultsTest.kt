@@ -439,6 +439,34 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `a phone that seemed silent is asked as soon as it says who it is`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper")
+        w.autoConnect = false
+        asker.sos.startSos(null, "en")
+        w.run(1)
+        // Both phones connected at once, and the connection that was one too many ended before its handshake.
+        asker.fakeSignals += NearbyPhone(helper.shortId, -60, SosReceiving.NORMAL, silentAtMs = w.clock.elapsedMs())
+        w.run(2)
+        w.link(asker, helper)
+        w.run(1)
+        assertEquals("before, it was left out for a minute", 1, helper.offersFrom(asker))
+        assertEquals(1, asker.mine!!.askedCount)
+    }
+
+    @Test
+    fun `a connected phone that never confirms the SOS does not get its turn back at once`() = world { w ->
+        val asker = w.phone("asker")
+        val deaf = w.phone("deaf")
+        deaf.losesFrames = true
+        asker.sos.startSos(null, "en")
+        w.run(70)
+        assertEquals(1, deaf.offersFrom(asker))
+        w.run(20)
+        assertEquals(2, deaf.offersFrom(asker))
+    }
+
+    @Test
     fun `after fifteen minutes it goes quiet but stays open, and the sender can ask loudly again`() = world { w ->
         val asker = w.phone("asker")
         val helper = w.phone("helper")
