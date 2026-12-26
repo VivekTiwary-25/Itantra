@@ -1,5 +1,6 @@
 package com.chmod777.itantra.testing
 
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
@@ -27,6 +28,7 @@ class InMemoryPeerLink private constructor(
     override val linkId: String,
     private val config: ProtocolConfig,
     private val attPayloadBytes: Int,
+    override val sourceKey: String,
 ) : PeerLink {
     override val transportKind = TransportKind.IN_MEMORY_TEST
     override val maxFrameBytes: Int get() = config.maxLinkFrameBytes
@@ -87,9 +89,11 @@ class InMemoryPeerLink private constructor(
             responderId: ByteArray,
             config: ProtocolConfig = ProtocolConfig.DEFAULT,
             attPayloadBytes: Int = 20,
+            /** Stands for the Bluetooth address of the device that connects. */
+            initiatorDevice: String = initiatorId.toHex(),
         ): Pair<InMemoryPeerLink, InMemoryPeerLink> {
-            val a = InMemoryPeerLink(responderId, LinkRole.INITIATOR, "mem-a", config, attPayloadBytes)
-            val b = InMemoryPeerLink(initiatorId, LinkRole.RESPONDER, "mem-b", config, attPayloadBytes)
+            val a = InMemoryPeerLink(responderId, LinkRole.INITIATOR, "mem-a", config, attPayloadBytes, responderId.toHex())
+            val b = InMemoryPeerLink(initiatorId, LinkRole.RESPONDER, "mem-b", config, attPayloadBytes, initiatorDevice)
             a.remote = b
             b.remote = a
             return a to b

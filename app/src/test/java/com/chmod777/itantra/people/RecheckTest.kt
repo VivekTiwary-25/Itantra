@@ -47,7 +47,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -292,7 +291,7 @@ class RecheckTest {
             val me = core("me")
             val askerId = ByteArray(8) { 5 } // In the air for everyone to read.
             repeat(config.noiseHandshakesPerPeerPerMinute) {
-                val (stranger, mine) = InMemoryPeerLink.pair(askerId, ByteArray(8) { 9 }, config, attPayloadBytes = 200)
+                val (stranger, mine) = InMemoryPeerLink.pair(askerId, ByteArray(8) { 9 }, config, attPayloadBytes = 200, initiatorDevice = "stranger")
                 val job = me.attach(mine)
                 stranger.close()
                 withTimeoutOrNull(5_000) { job.join() }
@@ -308,12 +307,52 @@ class RecheckTest {
     }
 
     @Test
+    fun `a second phone under the same short ID stands beside the first, and only the same phone takes its place`() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val config = ProtocolConfig.DEFAULT
+        val clock = FakeClock()
+        val seen = java.util.Collections.synchronizedList(ArrayList<String>())
+        val feature = object : com.chmod777.itantra.session.SessionFeature {
+            override val frameTypes = emptySet<FrameType>()
+            override suspend fun onFrame(handle: com.chmod777.itantra.session.SessionHandle, frame: ProtocolFrame) = Unit
+            override fun onSessionOpened(handle: com.chmod777.itantra.session.SessionHandle) { seen += "open ${handle.peerSessionKey}" }
+            override fun onSessionClosed(handle: com.chmod777.itantra.session.SessionHandle) { seen += "close ${handle.peerSessionKey}" }
+        }
+        fun core(name: String, features: List<com.chmod777.itantra.session.SessionFeature> = emptyList()) = NetworkingCore(
+            scope, DtnNode(LocalIdentity.generate(name), InMemoryTrustedContactStore(), InMemoryDtnStore(), clock, config), config, clock,
+            MetricsSink.NONE, features, NoiseStaticKey.generate(), PeerCapabilities(config.protocolMajor, 0),
+        )
+        try {
+            val me = core("me", listOf(feature))
+            val real = core("real")
+            suspend fun connect(from: NetworkingCore, device: String, opened: Int) {
+                val (a, b) = InMemoryPeerLink.pair(ByteArray(8) { 5 }, ByteArray(8) { 9 }, config, attPayloadBytes = 200, initiatorDevice = device)
+                from.attach(a)
+                me.attach(b)
+                withTimeoutOrNull(5_000) { while (seen.count { it.startsWith("open") } < opened) delay(10) }
+            }
+            connect(real, "real", 1)
+            val first = me.sessionHandles().single()
+            connect(core("stranger"), "stranger", 2)
+            assertEquals(2, me.sessionHandles().size)
+            assertTrue(me.session(first.peerSessionKey) === first)
+            connect(real, "real", 3)
+            assertEquals(2, me.sessionHandles().size)
+            assertTrue(me.session(first.peerSessionKey) !== first)
+            val key = first.peerSessionKey
+            assertEquals("the old one ends before the new one begins", listOf("open $key", "close $key", "open $key"), seen.filter { key in it }.take(3))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `a stranger who claims a connected phone's short ID does not replace its connection`() {
         val minute = 60_000_000_000L
         // Two incoming links under one short ID, which nobody has proven at this point.
-        val newerWins = ConnectionRolePolicy(ProtocolConfig.DEFAULT)
-            .keepNewerDuplicate(ByteArray(8) { 1 }, ByteArray(8) { 2 }, LinkRole.RESPONDER, minute, LinkRole.RESPONDER, 2 * minute)
-        assertFalse(newerWins)
+        val decision = ConnectionRolePolicy(ProtocolConfig.DEFAULT)
+            .onDuplicate(ByteArray(8) { 1 }, ByteArray(8) { 2 }, LinkRole.RESPONDER, minute, LinkRole.RESPONDER, 2 * minute)
+        assertEquals(ConnectionRolePolicy.Duplicate.WAIT_FOR_PROOF, decision)
     }
 
     // ---------------------------------------------------------------- adding people

@@ -16,8 +16,8 @@ class SosAlertRules(private val config: PlanConfig) {
 
     private var cycleStart: Long? = null
     private var ringsInCycle = 0
-    private var lastAlarmAt: Long? = null
-    private var lastToneAt: Long? = null
+    /** The alarm and the short tone together: at most one loud sound a minute, whichever it is. */
+    private var lastLoudAt: Long? = null
     private var waitingForGap = false
 
     fun muteAll(nowMs: Long) {
@@ -51,14 +51,14 @@ class SosAlertRules(private val config: PlanConfig) {
     }
 
     private fun tone(nowMs: Long): SosSound {
-        lastToneAt?.let { if (nowMs - it < config.alarmNewPeopleGapMs) return SosSound.SILENT }
-        lastToneAt = nowMs
+        lastLoudAt?.let { if (nowMs - it < config.alarmNewPeopleGapMs) return SosSound.SILENT }
+        lastLoudAt = nowMs
         return SosSound.SHORT_TONE
     }
 
     private fun responder(nowMs: Long): SosSound {
         if (cycleStart != null) return SosSound.SILENT // The alarm already running is shared.
-        val last = lastAlarmAt
+        val last = lastLoudAt
         if (last != null && nowMs - last < config.alarmNewPeopleGapMs) {
             waitingForGap = true // Rings from [tick] as soon as the minute is over.
             return SosSound.SILENT
@@ -69,7 +69,7 @@ class SosAlertRules(private val config: PlanConfig) {
     private fun startCycle(nowMs: Long): SosSound {
         cycleStart = nowMs
         ringsInCycle = 1
-        lastAlarmAt = nowMs
+        lastLoudAt = nowMs
         waitingForGap = false
         return SosSound.ALARM
     }
@@ -88,7 +88,7 @@ class SosAlertRules(private val config: PlanConfig) {
 
     /** When [tick] next has something to do, or null. */
     fun nextTickAt(): Long? {
-        if (waitingForGap) return lastAlarmAt!! + config.alarmNewPeopleGapMs
+        if (waitingForGap) return lastLoudAt!! + config.alarmNewPeopleGapMs
         val start = cycleStart ?: return null
         return start + config.alarmSecondAfterMs + (ringsInCycle - 1) * config.alarmThenEveryMs
     }
@@ -104,7 +104,7 @@ class SosAlertRules(private val config: PlanConfig) {
             return SosSound.SILENT
         }
         while (nextTickAt()!! <= nowMs) ringsInCycle++
-        lastAlarmAt = nowMs
+        lastLoudAt = nowMs
         return SosSound.ALARM
     }
 }

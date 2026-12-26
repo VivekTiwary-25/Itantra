@@ -58,7 +58,8 @@ class SosManager(
 
     private val s = SosShared(scope, clock, metrics, radio, store, plan, people)
     private val asker = AskerSide(s)
-    private val helper = HelperSide(s, config) { receiving }
+    /** Someone who needs help themselves is not asked. The other phone may not know that yet. */
+    private val helper = HelperSide(s, config) { if (asker.isOpen) SosReceiving.OFF else receiving }
     private var ticker: Job? = null
 
     /** This phone's own SOS, or null. */

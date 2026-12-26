@@ -619,7 +619,19 @@ class AttackTest {
             assertEquals(HelpState.COMING, asker.mine!!.help)
         }
         w.run(70)
-        assertEquals(HelpState.NOBODY, asker.mine!!.help)
+        // The place is free for others, and they are asked again, though the 15 minutes from the start are over.
+        assertEquals(HelpState.OUT_OF_CONTACT, asker.mine!!.help)
+        assertEquals(false, asker.mine!!.quiet)
+        val rescuer = w.phone("rescuer")
+        w.run(3)
+        assertEquals(1, rescuer.offersFrom(asker))
+        // Until someone else says yes, a real helper on a long way is not sent home.
+        assertEquals(IncomingSos.Phase.ACTIVE, bot.list.single().phase)
+        w.accept(rescuer, asker)
+        w.run(1)
+        assertEquals(HelpState.COMING, asker.mine!!.help)
+        assertEquals(IncomingSos.Phase.ACTIVE, rescuer.list.single().phase)
+        assertEquals(IncomingSos.Phase.OFFERED, bot.list.single().phase)
     }
 
     @Test

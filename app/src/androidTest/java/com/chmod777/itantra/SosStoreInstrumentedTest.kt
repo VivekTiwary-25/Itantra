@@ -70,6 +70,12 @@ class SosStoreInstrumentedTest {
     fun anOlderDatabaseKeepsItsContentsAndGetsTheNewTables() {
         val file = context.getDatabasePath(name).also { it.parentFile!!.mkdirs() }
         SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
+            old.execSQL(
+                """CREATE TABLE contacts (node_id TEXT PRIMARY KEY, local_name TEXT NOT NULL, signing_pk BLOB NOT NULL,
+                   encryption_pk BLOB NOT NULL, fingerprint TEXT NOT NULL, key_epoch INTEGER NOT NULL, trust_method TEXT NOT NULL,
+                   created_at INTEGER NOT NULL)""",
+            )
+            old.execSQL("INSERT INTO contacts VALUES ('0b', 'Asha', x'01', x'02', 'ff', 0, 'QR_VERIFIED', 7)")
             old.execSQL("CREATE TABLE receipts (ack_of_bundle_id TEXT PRIMARY KEY, recipient_node_id BLOB NOT NULL, receipt_hint INTEGER NOT NULL, verified_wall INTEGER NOT NULL)")
             old.execSQL("INSERT INTO receipts VALUES ('0a', x'01', 5, 6)")
             old.version = 1
@@ -78,6 +84,9 @@ class SosStoreInstrumentedTest {
             db.save(sos("a"))
             assertEquals(1, db.load().size)
             assertEquals(5L, db.receipt(byteArrayOf(10))!!.receiptTimeHintMs)
+            val friend = db.all().single()
+            assertEquals("Asha", friend.localName)
+            assertNull(friend.blockTagHex)
         }
     }
 }

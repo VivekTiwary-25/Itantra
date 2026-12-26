@@ -1,5 +1,6 @@
 package com.chmod777.itantra.transport
 
+import com.chmod777.itantra.crypto.toHex
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -13,6 +14,14 @@ import kotlinx.coroutines.flow.StateFlow
 interface PeerLink {
     /** The peer's rotating advertised short ID for BLE; a random per-link ID otherwise. Not identity. */
     val peerSessionId: ByteArray
+    /**
+     * What this phone calls the other one. Normally its short ID. Short IDs are public and nobody has
+     * to prove theirs, so a second phone that uses one already in use gets a name of its own.
+     */
+    val peerName: String get() = peerSessionId.toHex()
+
+    /** Which device sent this, as far as the radio knows. Only for counting attempts: a short ID can be anybody's. */
+    val sourceKey: String get() = peerName
     val state: State get() = stateFlow.value
     val stateFlow: StateFlow<State>
 
@@ -38,6 +47,9 @@ interface PeerLink {
     fun incomingFrames(): Flow<ByteArray>
 
     suspend fun close()
+
+    /** The handshake proved that this link and [older] lead to the same phone. This one takes its place. */
+    fun replaces(older: PeerLink) = Unit
 
     enum class State { IDLE, CONNECTING, READY, CLOSING, CLOSED, FAILED }
 }

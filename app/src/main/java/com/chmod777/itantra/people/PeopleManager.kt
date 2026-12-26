@@ -147,6 +147,7 @@ class PeopleManager(
     private val addedOver = HashMap<String, ByteArray>()
     private val perSession = SlidingWindowLimiter(60_000, plan.personFramesPerMinute)
     private val requestsPerPhone = SlidingWindowLimiter(60_000, plan.personRequestsPerMinute)
+    private val requestsPerSession = SlidingWindowLimiter(60_000, plan.personRequestsPerConnection)
     private var ticker: Job? = null
 
     private val mutableCode = MutableStateFlow<String?>(null)
@@ -225,8 +226,8 @@ class PeopleManager(
     }
 
     private fun onCodeAsk(handle: SessionHandle, frame: PersonCodeFrame) {
-        val mine = shown.firstOrNull { it.id == frame.codeId.toHex() } ?: return
-        if (clock.elapsedMs() >= mine.untilMs) return refuse(handle, mine)
+        // Also for a code that is too old. The other phone believes a no only from the person in the code.
+        if (shown.none { it.id == frame.codeId.toHex() }) return
         send(handle, PersonCodeFrame(FrameType.PERSON_CODE_SHOWN, frame.codeId, identity().sign(Domains.PERSON_SHOWING, handle.handshakeHash + frame.codeId)))
     }
 
@@ -275,9 +276,9 @@ class PeopleManager(
     }
 
     private fun onCodeAnswer(handle: SessionHandle, frame: PersonCodeFrame) {
-        // The secret alone proves nothing: whoever made the code knows it. The person in it must have answered here.
+        // The secret alone proves nothing: whoever made or photographed the code knows it. The person in it must have answered here.
         val current = scan?.takeIf { it.code.id.contentEquals(frame.codeId) } ?: return
-        if (frame.type != FrameType.PERSON_CODE_REFUSED && current.shownBy != handle.peerSessionKey) return
+        if (current.shownBy != handle.peerSessionKey) return
         if (!MessageDigest.isEqual(frame.proof, codeProof(current.code.secret, frame.type, handle))) return
         scan = null
         if (frame.type == FrameType.PERSON_CODE_REFUSED) {
@@ -353,17 +354,24 @@ class PeopleManager(
         val node = person.nodeId.toHex()
         val now = clock.elapsedMs()
         // Nobody is told that they are blocked or were refused. A former contact has always been answered at once, and still is.
-        blockOn(person)?.let { return if (it.wasContact) sayYes(handle) else Unit }
+        blockOn(person)?.let {
+            // Blocked before the tag of their phone was known. From now on the block also holds for an SOS and after a reinstall.
+            if (it.tagHex == null && tagHex != null) blocks.block(BlockedPerson(it.id, it.label, tagHex, it.contact, it.wasContact, it.sinceWallMs))
+            return if (it.wasContact) sayYes(handle) else Unit
+        }
         if (tagHex != null && blocks.isBlocked(tagHex)) return
         if (listOfNotNull(tagHex, node).any { (refused[it] ?: 0) > now }) return
-        if (contacts.byNodeId(person.nodeId) != null) return sayYes(handle)
+        contacts.byNodeId(person.nodeId)?.let {
+            if (it.blockTagHex == null && tagHex != null) contacts.upsert(it.with(blockTagHex = tagHex))
+            return sayYes(handle)
+        }
         waiting[node]?.let {
             // The same person on a new connection. The answer has to go there.
             it.sessionKey = handle.peerSessionKey
             return
         }
         if (tagHex != null && waiting.values.any { it.tagHex == tagHex }) return
-        if (!requestsPerPhone.tryAcquire("all", now)) return
+        if (!requestsPerSession.tryAcquire(handle.peerSessionKey, now) || !requestsPerPhone.tryAcquire("all", now)) return
         // One connection is one phone, and one phone is one person.
         waiting.values.removeAll { it.sessionKey == handle.peerSessionKey }
         if (waiting.size >= plan.personRequestsMax) waiting.remove(waiting.entries.firstOrNull { session(it.value.sessionKey) == null }?.key ?: return)
@@ -463,14 +471,22 @@ class PeopleManager(
     fun blockContact(nodeIdHex: String) = locked {
         val contact = contacts.byNodeId(bytes(nodeIdHex)) ?: return@locked
         blocks.block(BlockedPerson(nodeIdHex, contact.localName, contact.blockTagHex, contact, wasContact = true, clock.wallMs()))
+        removeBlocked(contact)
+    }
+
+    /** An Undo that is still on the screen must not bring them back. */
+    private fun removeBlocked(contact: TrustedContact) {
         contacts.remove(contact.nodeId)
+        if (mutableAdded.value?.nodeIdHex != contact.nodeId.toHex()) return
+        undo = null
+        mutableAdded.value = null
     }
 
     /** Whoever sent an SOS. All that is known of them is [tagHex], unless they are a contact. */
     fun blockPhone(tagHex: String) = locked {
         val contact = contacts.all().firstOrNull { it.blockTagHex == tagHex }
         blocks.block(BlockedPerson(contact?.nodeId?.toHex() ?: tagHex, contact?.localName ?: "Someone who sent an SOS", tagHex, contact, wasContact = contact != null, clock.wallMs()))
-        contact?.let { contacts.remove(it.nodeId) }
+        contact?.let(::removeBlocked)
         waiting.values.removeAll { it.tagHex == tagHex }
     }
 

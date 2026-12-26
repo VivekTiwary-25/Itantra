@@ -67,15 +67,17 @@ data class IncomingSos(
     val couldNotReach: Boolean,
     /** Their app showed a good pass. It says nothing about the person. */
     val realApp: Boolean = false,
-    /** [help] comes only from a Bluetooth signal, which anyone can fake. It may not take the button away. */
-    val helpIsHint: Boolean = false,
+    /** What the sender's own phone said. [help] may come from a Bluetooth signal, which anyone can fake. */
+    val toldHelp: HelpState = help,
 ) {
     enum class Phase { OFFERED, ACCEPTED_WAITING, ACTIVE, DECLINED, ENDED, LOST }
 
     val isOpen: Boolean get() = phase != Phase.ENDED && phase != Phase.LOST
     val canAccept: Boolean
-        get() = (phase == Phase.OFFERED || phase == Phase.DECLINED) && (helpIsHint || needsSomeone)
-    val needsSomeone: Boolean get() = help == HelpState.NOBODY || help == HelpState.OUT_OF_CONTACT
+        get() = (phase == Phase.OFFERED || phase == Phase.DECLINED) && (help != toldHelp || needsSomeone)
+
+    /** Decides about the card and the alarm, so a signal alone never answers no. */
+    val needsSomeone: Boolean get() = toldHelp == HelpState.NOBODY || toldHelp == HelpState.OUT_OF_CONTACT
 }
 
 /** Things that may deserve a sound or a card. The state flows carry everything else. */
