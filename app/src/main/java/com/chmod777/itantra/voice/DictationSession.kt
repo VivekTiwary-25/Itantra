@@ -8,11 +8,26 @@ import androidx.compose.runtime.setValue
 import com.chmod777.itantra.rules.AutoSend
 import com.chmod777.itantra.rules.Dictation
 import com.chmod777.itantra.ui.app.CaptureError
+import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.ui.app.CaptureSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /** One message being spoken. The composer shows it, and sends it when [sendsInMs] reaches zero. Main thread only. */
 internal object DictationSession : Ears.Owner {
+    private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var dictation = Dictation(AutoSend.OFF)
+
+    /** The microphone is open for a message. The service shows it for as long as this is true. */
+    private val mutableOpen = MutableStateFlow(false)
+    val open: StateFlow<Boolean> = mutableOpen
+    private var away: Job? = null
 
     /** Goes up with every change, so that the screen draws again. */
     var changes by mutableStateOf(0)
@@ -46,7 +61,10 @@ internal object DictationSession : Ears.Owner {
         // Said first, so that a live session lets go of the microphone.
         listening = true
         LiveSession.updateMicrophone()
-        if (Ears.open(context, language, this)) return CaptureSession.microphoneOpen(true)
+        if (Ears.open(context, language, this)) {
+            mutableOpen.value = true
+            return CaptureSession.microphoneOpen(true)
+        }
         listening = false
         LiveSession.updateMicrophone()
         error = CaptureError.MIC_LOST
@@ -75,9 +93,28 @@ internal object DictationSession : Ears.Owner {
         if (!listening) return
         listening = false
         speaking = false
+        mutableOpen.value = false
         Ears.close(this)
         CaptureSession.microphoneOpen(false)
         LiveSession.updateMicrophone()
+    }
+
+    /** Another app, or nothing, is on the screen now. A phone call there must not end up in the message. */
+    fun onAway() {
+        dictation.onAway()
+        away?.cancel()
+        away = main.launch {
+            while (listening) {
+                if (AlertCenter.inCall) stop()
+                delay(1_000)
+            }
+        }
+    }
+
+    fun onBack() {
+        away?.cancel()
+        dictation.onBack(SystemClock.elapsedRealtime())
+        changes++
     }
 
     /** A finger on the text. */
@@ -124,6 +161,7 @@ internal object DictationSession : Ears.Owner {
     override fun onMicrophoneLost() {
         listening = false
         speaking = false
+        mutableOpen.value = false
         CaptureSession.microphoneOpen(false)
         LiveSession.updateMicrophone()
         error = CaptureError.MIC_LOST

@@ -2,7 +2,6 @@ package com.chmod777.itantra.ui.app
 
 import com.chmod777.itantra.rules.RadioStatus
 import android.view.HapticFeedbackConstants
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -53,7 +52,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,7 +67,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -84,8 +81,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import com.chmod777.itantra.network.RecipientOption
 import com.chmod777.itantra.voice.DictationSession
 import kotlinx.coroutines.delay
@@ -225,13 +220,6 @@ internal fun ComposerScreen(
         send()
     }
     LaunchedEffect(playing) { if (playing) DictationSession.clear() }
-    // Out of sight nothing listens and nothing goes out by itself.
-    val lifecycle = (LocalContext.current.findActivity() as? ComponentActivity)?.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP && DictationSession.active) DictationSession.touch() }
-        lifecycle?.addObserver(observer)
-        onDispose { lifecycle?.removeObserver(observer) }
-    }
 
     Box(modifier.fillMaxSize().background(Ink.night)) {
         Column(

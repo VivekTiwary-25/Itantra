@@ -131,6 +131,16 @@ internal fun ClockChoice() {
     }
 }
 
+/** What happens after "iTantra is on" was swiped away. */
+@Composable
+internal fun KeepInformed() {
+    var on by remember { mutableStateOf(AlertCenter.settings.keepInformed) }
+    SwitchRow("Keep me informed", "If you swipe away the \"iTantra is on\" notification, it comes back after about 2 minutes, without a sound.", on) {
+        on = it
+        AlertCenter.settings.keepInformed = it
+    }
+}
+
 @Composable
 internal fun AutoSendChoice() {
     var chosen by remember { mutableStateOf(AlertCenter.settings.autoSend) }

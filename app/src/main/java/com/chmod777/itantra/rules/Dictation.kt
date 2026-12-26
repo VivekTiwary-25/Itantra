@@ -125,6 +125,7 @@ class Dictation(private val autoSend: AutoSend, private val before: String = "",
     private var quietSinceMs: Long? = null
     private var pending = 0
     private var speaking = false
+    private var away = false
 
     /** A piece of speech was handed to the speech model. */
     fun onPieceStarted() { pending++ }
@@ -154,6 +155,16 @@ class Dictation(private val autoSend: AutoSend, private val before: String = "",
     /** Someone was just chosen as the receiver. The user sees the countdown from its start. */
     fun onReceiverChosen(nowMs: Long) { if (quietSinceMs != null) quietSinceMs = nowMs }
 
+    /** Something else is on the screen. Dictation may go on, but nothing goes out that the user cannot see. */
+    fun onAway() { away = true }
+
+    /** The text is on the screen again. The user sees the countdown from its start. */
+    fun onBack(nowMs: Long) {
+        if (!away) return
+        away = false
+        if (quietSinceMs != null) quietSinceMs = nowMs
+    }
+
     fun onEdited(newText: String) {
         touched = true
         edited = newText
@@ -163,7 +174,7 @@ class Dictation(private val autoSend: AutoSend, private val before: String = "",
     fun sendsInMs(receiverChosen: Boolean, nowMs: Long): Long? {
         val wait = autoSend.seconds ?: return null
         val since = quietSinceMs ?: return null
-        if (touched || !receiverChosen || speaking || pending > 0 || spoken.isEmpty()) return null
+        if (touched || away || !receiverChosen || speaking || pending > 0 || spoken.isEmpty()) return null
         return (since + wait * 1_000L - nowMs).coerceAtLeast(0)
     }
 

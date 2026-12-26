@@ -111,6 +111,8 @@ data class PlanConfig(
     val eventFilesKeptMs: Long = 14L * 24 * 60 * 60 * SECOND,
     /** iTantra was gone for longer than this although it was on: say so on Home. */
     val stoppedNoticeAfterMs: Long = 60 * SECOND,
+    /** "Keep me informed": this long after a swipe, the "iTantra is on" notification is back. */
+    val statusBackMs: Long = 2 * MINUTE,
     /** After the finger lets go of "hold to talk", for the end of the last word. */
     val holdTailMs: Long = 250,
     /** While the user dictates, only a first responder alarm may break in, and only after this. */

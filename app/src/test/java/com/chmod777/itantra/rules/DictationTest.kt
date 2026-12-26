@@ -140,6 +140,43 @@ class DictationTest {
         assertEquals("Hello. come home", d.text)
     }
 
+    @Test
+    fun `in another app the words go on, and the whole countdown waits for the user`() {
+        val d = spoken()
+        d.onAway()
+        assertNull("it was already counting", d.sendsInMs(true, 3_000))
+        d.onVoice(true, 10_000)
+        d.onVoice(false, 12_000)
+        d.onPieceStarted()
+        d.onPieceHeard("quickly", emptyList(), 13_000)
+        assertEquals("come home quickly", d.text)
+        assertNull(d.sendsInMs(true, 90_000))
+        d.onBack(100_000)
+        assertEquals(5_000L, d.sendsInMs(true, 100_000))
+        assertEquals(0L, d.sendsInMs(true, 105_000))
+    }
+
+    @Test
+    fun `whoever comes back while still speaking is not hurried`() {
+        val d = spoken()
+        d.onAway()
+        d.onVoice(true, 10_000)
+        d.onBack(11_000)
+        assertNull(d.sendsInMs(true, 60_000))
+    }
+
+    @Test
+    fun `coming back does not bring back a countdown that the user has stopped`() {
+        val d = spoken()
+        d.onTouched()
+        d.onAway()
+        d.onBack(10_000)
+        assertNull(d.sendsInMs(true, 60_000))
+        val still = spoken()
+        still.onBack(4_000)
+        assertEquals("never away", 3_000L, still.sendsInMs(true, 4_000))
+    }
+
     private fun Dictation.hear(words: String, atMs: Long = 1_000) = apply { onPieceStarted(); onPieceHeard(words, emptyList(), atMs) }
 
     @Test

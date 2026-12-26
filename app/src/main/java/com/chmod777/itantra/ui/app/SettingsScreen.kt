@@ -127,6 +127,8 @@ internal fun SettingsScreen(
 
             Spacer(Modifier.height(18.dp))
             SwitchRow("iTantra is on", "Off means no messages and no SOS, until you switch it on again.", on, onTurnOn)
+            Spacer(Modifier.height(8.dp))
+            KeepInformed()
 
             Spacer(Modifier.height(22.dp))
             SectionLabel("When someone nearby sends an SOS")

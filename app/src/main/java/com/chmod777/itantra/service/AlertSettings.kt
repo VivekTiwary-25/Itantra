@@ -33,6 +33,11 @@ class AlertSettings(context: Context) {
         get() = AutoSend.entries.firstOrNull { it.name == prefs.getString(AUTO_SEND, null) } ?: AutoSend.AFTER_5
         set(value) = prefs.edit().putString(AUTO_SEND, value.name).apply()
 
+    /** "iTantra is on" comes back by itself after it was swiped away. */
+    var keepInformed: Boolean
+        get() = prefs.getBoolean(KEEP_INFORMED, false)
+        set(value) = prefs.edit().putBoolean(KEEP_INFORMED, value).apply()
+
     fun forContact(nodeIdHex: String): ContactAlertSettings {
         val parts = prefs.getString(CONTACT + nodeIdHex, null)?.split('|') ?: return ContactAlertSettings()
         return ContactAlertSettings(
@@ -57,6 +62,7 @@ class AlertSettings(context: Context) {
         const val QUIET = "quiet_hours"
         const val AUTO_SEND = "auto_send"
         const val CLOCK = "clock_style"
+        const val KEEP_INFORMED = "keep_informed"
         const val CONTACT = "contact:"
     }
 }

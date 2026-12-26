@@ -5,9 +5,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.MeshService
 import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.voice.DictationSession
 import android.graphics.Color
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -55,7 +58,16 @@ class MainActivity : ComponentActivity() {
         opening = intent.getStringExtra(AlertCenter.EXTRA_OPEN)
     }
 
+    override fun onPause() {
+        // From here on the user may not see the text any more, so it does not go out by itself.
+        DictationSession.onAway()
+        super.onPause()
+    }
+
     override fun onStop() {
+        // In another app dictation goes on, with its notification. With the screen off nobody is dictating.
+        val dictating = MeshService.hearsInBackground && getSystemService(PowerManager::class.java).isInteractive
+        if (!dictating && !isChangingConfigurations) DictationSession.stop()
         NetworkingRuntime.appOpen = false
         AlertCenter.showInvitation()
         super.onStop()
@@ -63,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DictationSession.onBack()
         NetworkingRuntime.appOpen = true
         AlertCenter.showInvitation()
         // A permission or a switch may have changed while the app was in the background.
