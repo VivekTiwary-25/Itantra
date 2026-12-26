@@ -13,6 +13,8 @@ data class AskCandidate(
     val connected: Boolean = false,
     /** Connected and able to help as far as it said itself, but a signal in its name says it is off or in need. */
     val doubtful: Boolean = false,
+    /** The last connection to it ended without a word. It is tried after all the others. */
+    val silent: Boolean = false,
 )
 
 /** Who is asked to help, and when. Nobody is asked twice for the same SOS. */
@@ -39,7 +41,7 @@ class AskSchedule(private val config: PlanConfig) {
         val limit = normalLimitAt(askingForMs)
         var all = normalAsked
         var real = normalReal
-        val nearest = sure.filter { it.receiving == SosReceiving.NORMAL }.sortedByDescending { it.signalDbm ?: Int.MIN_VALUE }.filter {
+        val nearest = sure.filter { it.receiving == SosReceiving.NORMAL }.sortedWith(compareBy<AskCandidate> { it.silent }.thenByDescending { it.signalDbm ?: Int.MIN_VALUE }).filter {
             ((if (it.connected) real else all) < limit).also { yes -> if (yes) { all++; real++ } }
         }
         // They cost nobody's turn. If the signal was right, their phone simply does not show it.

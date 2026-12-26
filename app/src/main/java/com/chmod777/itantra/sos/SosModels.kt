@@ -104,6 +104,8 @@ data class NearbyPhone(
     val receiving: SosReceiving,
     val sosOpen: Boolean = false,
     val help: HelpState = HelpState.NOBODY,
+    /** When its last connection ended without ever saying who it is, on the clock of [DtnClock.elapsedMs]. Null after a proper one. */
+    val silentAtMs: Long? = null,
 )
 
 /** What this phone tells everyone in range about its own SOS. */

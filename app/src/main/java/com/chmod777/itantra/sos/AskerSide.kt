@@ -242,18 +242,21 @@ internal class AskerSide(private val s: SosShared) {
 
     private fun ask(own: Incident, now: Long) {
         own.retryAt.values.removeAll { it <= now }
-        own.asked.entries.filter { !it.value.confirmed && now - it.value.sinceMs >= s.plan.askReachMs }.map { it.key }.forEach {
-            // It never got there, so this phone has not been asked and its place goes to another.
+        val heard = s.radio.nearby()
+        val silentAt = heard.mapNotNull { phone -> phone.silentAtMs?.let { phone.shortIdHex to it } }.toMap()
+        own.asked.entries.filter { (id, asked) ->
+            !asked.confirmed && (now - asked.sinceMs >= s.plan.askReachMs || asked.sessionKey == null && (silentAt[id] ?: Long.MIN_VALUE) >= asked.sinceMs)
+        }.map { it.key }.forEach {
+            // It never got there, or connected and said nothing. It has not been asked, and its place goes to another at once.
             own.asked.remove(it)
             own.retryAt[it] = now + s.plan.askRetryMs
         }
         val sessions = s.radio.sessions()
-        val heard = s.radio.nearby()
         val byId = sessions.associateBy { it.peerShortIdHex }
         val candidates = heard.map {
             // What a connected phone said itself counts. A signal in its name may be fake: it can add to that, not take away.
             val said = byId[it.shortIdHex]?.capabilities?.receiving
-            if (said == null) AskCandidate(it.shortIdHex, it.receiving, it.sosOpen, it.signalDbm)
+            if (said == null) AskCandidate(it.shortIdHex, it.receiving, it.sosOpen, it.signalDbm, silent = it.silentAtMs != null)
             else AskCandidate(it.shortIdHex, maxOf(said, it.receiving), hasOwnSos = false, it.signalDbm, connected = true, doubtful = it.sosOpen || it.receiving < said)
         } + sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
             .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null, connected = true) }
