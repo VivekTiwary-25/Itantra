@@ -282,7 +282,7 @@ internal fun BlockedScreen(blocked: List<BlockedPerson>, onUnblock: (BlockedPers
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "Since " + detailTime(person.sinceWallMs, System.currentTimeMillis()) +
-                                if (person.tagHex == null) ". Their phone gave nothing to recognise it by, so this ends if they reinstall." else "",
+                                if (person.tagHex == null) ". Their phone has not said yet how to recognise it. Until it does, their SOS can still reach you, and this ends if they reinstall." else "",
                             color = Ink.quiet, fontSize = 13.sp, lineHeight = 18.sp
                         )
                     }

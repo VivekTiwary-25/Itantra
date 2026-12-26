@@ -1,0 +1,12 @@
+# name | what for | copyright line | licence file
+IndicConformer-600M | Speech to text in nine Indian languages | Copyright (c) AI4Bharat | mit
+Whisper tiny.en | Speech to text in English | Copyright (c) 2022 OpenAI | mit
+Silero VAD | Notices when somebody speaks | Copyright (c) 2020-present Silero Team | mit
+sherpa-onnx | Runs the speech models | Copyright (c) the k2-fsa / sherpa-onnx authors | apache-2.0
+ONNX Runtime | Runs the speech models | Copyright (c) Microsoft Corporation | mit
+Noise-Java | Encrypted connections | Copyright (C) 2016 Southern Storm Software, Pty Ltd. | mit
+Tink | Encryption and signatures | Copyright Google LLC | apache-2.0
+ZXing | Draws and reads QR codes | Copyright ZXing authors | apache-2.0
+ZXing Android Embedded | Camera screen for QR codes | Copyright ZXing authors, Journey Mobile | apache-2.0
+Kotlin and kotlinx.coroutines | Programming language and tools | Copyright JetBrains s.r.o. and Kotlin contributors | apache-2.0
+AndroidX and Jetpack Compose | Screens | Copyright The Android Open Source Project | apache-2.0

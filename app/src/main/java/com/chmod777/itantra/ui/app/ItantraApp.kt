@@ -87,6 +87,7 @@ sealed interface Route {
 
     /** What Android still has to allow. */
     data object Setup : Route
+    data object Licences : Route
 
     data object ReportProblem : Route
 
@@ -137,6 +138,7 @@ private fun encodeRoute(route: Route): String = when (route) {
     Route.SosHistory -> "soshistory"
     is Route.SosPast -> "sospast:" + route.sosIdHex
     Route.Setup -> "setup"
+    Route.Licences -> "licences"
     Route.SosActive -> "sosactive"
     Route.IncomingSos -> "sosincoming"
     Route.ReportProblem -> "report"
@@ -157,6 +159,7 @@ private fun decodeRoute(value: String): Route = when {
     value == "soshistory" -> Route.SosHistory
     value.startsWith("sospast:") -> Route.SosPast(value.removePrefix("sospast:"))
     value == "setup" -> Route.Setup
+    value == "licences" -> Route.Licences
     value == "sosactive" -> Route.SosActive
     value == "sosincoming" -> Route.IncomingSos
     value == "report" -> Route.ReportProblem
@@ -444,6 +447,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 receiving = receiving,
                 onReceivingChange = state::setReceiving,
                 onSetup = { push(Route.Setup) },
+                onLicences = { push(Route.Licences) },
                 onSosHistory = { push(Route.SosHistory) },
                 onRenameSelf = state::renameSelf,
                 onAddContact = { push(Route.AddPerson) },
@@ -489,6 +493,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 )
             }
 
+            Route.Licences -> LicencesScreen(onBack = ::pop, modifier = modifier)
             Route.Setup -> SetupScreen(onDone = ::pop, modifier = modifier)
 
             Route.SosActive -> {
