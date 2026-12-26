@@ -136,6 +136,20 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `the connection to a new helper is protected at once, on both phones`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper")
+        asker.sos.startSos(null, "en")
+        w.run(10) // The helper's phone has confirmed the SOS, so it is an ordinary connection again.
+        assertFalse(helper.shortId in asker.kept)
+        // No second may pass: in a crowd Bluetooth makes room all the time.
+        w.accept(helper, asker)
+        assertEquals(HelpState.COMING, asker.mine!!.help)
+        assertTrue("on the asker's phone", helper.shortId in asker.kept)
+        assertTrue("on the helper's phone", asker.shortId in helper.kept)
+    }
+
+    @Test
     fun `one tap keeps a helper, and arriving stops the timer`() = world { w ->
         val asker = w.phone("asker")
         val helper = w.phone("helper")
