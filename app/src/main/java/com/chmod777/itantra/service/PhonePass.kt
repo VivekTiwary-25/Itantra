@@ -20,8 +20,8 @@ import kotlin.concurrent.thread
 
 /** Who may sign passes. */
 object PassIssuers {
-    /** The real issuer's public key. Empty until it has been made: then no app shows as real. */
-    private const val REAL = ""
+    /** The real issuer's public key. */
+    private const val REAL = "33fb6f8ba2553e3f1ed432de4ee66b03c7e0a2537fbaeb63eb1f19bcc1da6757"
     /** 26 December 2026. A phone whose clock is earlier than this has a wrong clock. */
     private const val BUILT_WALL_MS = 1_798_243_200_000L
 

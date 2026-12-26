@@ -57,6 +57,10 @@ internal object LiveSession {
     private val mutableSpeaking = MutableStateFlow(false)
     /** The user is being heard right now. */
     val speaking: StateFlow<Boolean> = mutableSpeaking
+    /** Sentences that came too late to be spoken, and when they were said, on this phone's clock. */
+    private val mutableLate = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val late: StateFlow<Map<String, Long>> = mutableLate
+
     private val mutableProblem = MutableStateFlow<String?>(null)
     val problem: StateFlow<String?> = mutableProblem
 
@@ -127,6 +131,13 @@ internal object LiveSession {
         return (call.state as? LiveState.Open)?.let { it.person == person && it.id == liveId } == true
     }
 
+    /** False when it is only shown, because it was too long on its way. */
+    fun speaksAloud(messageId: String, ageMs: Long): Boolean {
+        if (call.speaksAloud(ageMs)) return true
+        mutableLate.value += messageId to System.currentTimeMillis() - ageMs
+        return false
+    }
+
     private fun met(person: String, directPeer: String?, phoneHex: String? = null) {
         if ((call.state as? LiveState.With)?.person?.let { it != person } == true) return
         directPeer?.let { partnerSession = it }
@@ -147,6 +158,7 @@ internal object LiveSession {
         val state = call.state
         if (state is LiveState.Open && (before as? LiveState.Open)?.id != state.id) {
             sinceWallMs = System.currentTimeMillis()
+            mutableLate.value = emptyMap()
             mutableProblem.value = null
         }
         mutableState.value = state

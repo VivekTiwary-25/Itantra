@@ -43,6 +43,9 @@ class LiveCall(private val config: PlanConfig = PlanConfig.DEFAULT, private val 
         private set
     private var saidMs = 0L
 
+    /** A sentence that was long on its way would only confuse if it were spoken now. It is shown, with its time. */
+    fun speaksAloud(ageMs: Long) = ageMs <= config.liveSpeakWithinMs
+
     /** Sessions that are over. A late signal about one of them must not bring it back. */
     private val over = LinkedHashSet<String>()
 

@@ -183,6 +183,25 @@ class DtnScenarioTest {
     }
 
     @Test
+    fun aSentenceKnowsHowLongItWasOnItsWayAlsoThroughAnotherPhone() = runBlocking {
+        val (vivek, relay, rahul) = trustedPair()
+        val events = mutableListOf<DtnEvent>()
+        val watching = launch(Dispatchers.Unconfined) { rahul.node.events.collect { events += it } }
+        val say = LiveTag(ByteArray(LiveTag.ID_BYTES) { 7 }, LiveSignal.SAY)
+        vivek.node.createMessage(rahul.identity.nodeId, "straight away", "en", live = say)
+        meet(vivek, rahul)
+        vivek.node.createMessage(rahul.identity.nodeId, "the long way", "en", live = say)
+        clock.advance(9_000)
+        meet(vivek, relay)
+        clock.advance(12_000)
+        meet(relay, rahul)
+        val said = events.filterIsInstance<DtnEvent.MessageDelivered>()
+        assertEquals(listOf("straight away" to 0L, "the long way" to 21_000L), said.map { it.message.text to it.ageMs })
+        assertEquals("nothing is lost", 2, rahul.delivered.size)
+        watching.cancel()
+    }
+
+    @Test
     fun liveSignalsCrossARelayAndLeaveNothingBehind() = runBlocking {
         val (vivek, relay, rahul) = trustedPair()
         val events = mutableListOf<DtnEvent>()

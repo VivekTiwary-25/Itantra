@@ -734,6 +734,9 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 val hold by LiveSession.holdToTalk.collectAsState()
                 val speaking by LiveSession.speaking.collectAsState()
                 val problem by LiveSession.problem.collectAsState()
+                val late by LiveSession.late.collectAsState()
+                // What was not spoken counts as read once it has been here on the screen.
+                LaunchedEffect(late) { late.keys.forEach(store::markRead) }
                 val person = (live as? LiveState.With)?.person ?: ended?.person
                 val contact = state.contacts.firstOrNull { it.nodeId.toHex() == person }
                 if (person == null) {
@@ -746,6 +749,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         ended = ended?.why,
                         said = if (LiveSession.sinceWallMs == 0L || live is LiveState.Calling || live is LiveState.Invited) emptyList()
                         else store.messages.filter { it.peerNodeIdHex == person && it.timestamp >= LiveSession.sinceWallMs },
+                        late = late,
                         holdToTalk = hold,
                         onHoldToTalk = LiveSession::setHoldToTalk,
                         speaking = speaking,

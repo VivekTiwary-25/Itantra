@@ -184,6 +184,8 @@ data class PlanConfig(
     val ownVoiceTailMs: Long = 300,
 
     // --- Live session ---
+    /** A sentence older than this is shown in the live session, and not spoken. */
+    val liveSpeakWithinMs: Long = 20 * SECOND,
     /** An invitation rings this long. */
     val liveInviteMs: Long = 1 * MINUTE,
     /** Each side says "still here" this often. */

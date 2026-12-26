@@ -24,10 +24,13 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.TestRing
+import com.chmod777.itantra.ui.app.Direction
 import com.chmod777.itantra.ui.app.ITantraApp
 import com.chmod777.itantra.ui.app.ItantraTheme
+import com.chmod777.itantra.ui.app.LiveScreen
 import com.chmod777.itantra.ui.app.MessageEditor
 import com.chmod777.itantra.ui.app.MessageMode
 import com.chmod777.itantra.ui.app.Route
@@ -35,6 +38,7 @@ import com.chmod777.itantra.ui.app.SendOverlay
 import com.chmod777.itantra.ui.app.SetupScreen
 import com.chmod777.itantra.ui.app.StoppedStrip
 import com.chmod777.itantra.ui.app.TestRingRow
+import com.chmod777.itantra.ui.app.UiMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -177,5 +181,20 @@ class ScreensInstrumentedTest {
         assertEquals("the tick can be seen", false, done)
         screen.mainClock.advanceTimeBy(400)
         assertEquals("over within 0.7 s", true, done)
+    }
+
+    @Test
+    fun aSentenceThatCameLateIsShownWithItsTime() {
+        fun said(id: String, words: String) = UiMessage(id, Direction.INCOMING, "Asha", "0a", true, words, MessageMode.NORMAL, 1_000_000, false, "en", null)
+        val open = LiveState.Open("0a", "1", 0, 0)
+        screen.setContent {
+            ItantraTheme {
+                LiveScreen(open, "Asha", true, null, listOf(said("b", "I am at the gate"), said("a", "Are you coming?")), mapOf("a" to 1_000_000L), true, {}, false, null, {}, {}, {}, null, {})
+            }
+        }
+        screen.onNodeWithText("I am at the gate").assertIsDisplayed()
+        screen.onNodeWithText("Are you coming?").assertIsDisplayed()
+        val at = android.text.format.DateFormat.getTimeFormat(InstrumentationRegistry.getInstrumentation().targetContext).format(1_000_000L)
+        assertEquals(1, screen.onAllNodesWithText("Said at $at. It came late, so it was not spoken.").fetchSemanticsNodes().size)
     }
 }

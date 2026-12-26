@@ -227,6 +227,13 @@ object AlertCenter {
         texts[id] = message.text to message.language
         languages[person] = message.language
         if (event.liveIdHex != null && LiveSession.onSaid(person, event.liveIdHex, event.directPeer)) {
+            if (!LiveSession.speaksAloud(id, event.ageMs)) {
+                // Shown in the session with its time. It stays unread until it has been on the screen.
+                NetworkingRuntime.metrics.record("live_too_late", mapOf("age_ms" to event.ageMs))
+                texts.remove(id)
+                if (!NetworkingRuntime.appOpen) showPersonCard(person, name)
+                return
+            }
             // Both said yes to hearing each other. No card, no limit, no quiet hours.
             prepareVoice(message.language)
             desk.say(person, id, SystemClock.elapsedRealtime())
