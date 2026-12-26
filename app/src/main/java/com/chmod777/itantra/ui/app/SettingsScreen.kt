@@ -29,17 +29,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +49,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.identity.TrustedContact
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -76,10 +70,7 @@ internal fun SettingsScreen(
     onSosHistory: () -> Unit,
     onRenameSelf: (String) -> Unit,
     onAddContact: () -> Unit,
-    onRenameContact: (TrustedContact, String) -> Unit,
-    onRemoveContact: (TrustedContact) -> Unit,
-    onBlockContact: (TrustedContact) -> Unit,
-    onCall: (TrustedContact) -> Unit,
+    onContact: (TrustedContact) -> Unit,
     blockedCount: Int,
     onBlocked: () -> Unit,
     onBack: () -> Unit,
@@ -89,12 +80,7 @@ internal fun SettingsScreen(
     onDeveloper: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     var name by rememberSaveable(selfName) { mutableStateOf(selfName) }
-    var renaming by remember { mutableStateOf<TrustedContact?>(null) }
-    var removing by remember { mutableStateOf<TrustedContact?>(null) }
-    var blocking by remember { mutableStateOf<TrustedContact?>(null) }
-    var sounding by remember { mutableStateOf<TrustedContact?>(null) }
 
     Column(
         modifier
@@ -148,6 +134,8 @@ internal fun SettingsScreen(
 
             Spacer(Modifier.height(22.dp))
             QuietHours()
+            Spacer(Modifier.height(8.dp))
+            ClockChoice()
 
             Spacer(Modifier.height(22.dp))
             SectionLabel("Send what I say by itself")
@@ -172,16 +160,7 @@ internal fun SettingsScreen(
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
             } else {
-                contacts.forEach { contact ->
-                    ContactRow(
-                        contact = contact,
-                        onCall = { onCall(contact) },
-                        onRename = { renaming = contact },
-                        onRemove = { removing = contact },
-                        onBlock = { blocking = contact },
-                        onSound = { sounding = contact },
-                    )
-                }
+                contacts.forEach { contact -> ContactRow(contact, onOpen = { onContact(contact) }) }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -244,43 +223,6 @@ internal fun SettingsScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
-
-    sounding?.let { contact -> ContactSoundDialog(contact, onClose = { sounding = null }) }
-
-    renaming?.let { contact ->
-        NameDialog("Rename contact", contact.localName, onDone = { onRenameContact(contact, it); renaming = null }, onCancel = { renaming = null })
-    }
-
-    blocking?.let { contact ->
-        BlockDialog(contact.localName, onBlock = { onBlockContact(contact); blocking = null }, onKeep = { blocking = null })
-    }
-
-    removing?.let { contact ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            containerColor = Ink.surfaceRaised,
-            title = { Text("Remove ${contact.localName}?", color = Ink.text) },
-            text = {
-                Text(
-                    "You will not be able to send them anything new, and they disappear from " +
-                        "your contacts. A message you already sent is sealed and on its way: " +
-                        "removing them does not call it back, and they will still receive it. " +
-                        "To write to each other again, one of you has to add the other again.",
-                    color = Ink.body,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onRemoveContact(contact); removing = null }) {
-                    Text("Remove", color = Ink.sosLight)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { removing = null }) { Text("Keep", color = Ink.text) }
-            }
-        )
-    }
 }
 
 @Composable
@@ -293,55 +235,4 @@ internal fun SectionLabel(text: String) {
         letterSpacing = 0.4.sp,
         modifier = Modifier.padding(bottom = 6.dp)
     )
-}
-
-@Composable
-private fun ContactRow(contact: TrustedContact, onCall: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit, onBlock: () -> Unit, onSound: () -> Unit) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(contact.localName, color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            val verified = contact.trustMethod == TrustMethod.QR_VERIFIED
-            Text(verifiedWord(verified) + if (contact.realApp) "" else " · $APP_NOT_VERIFIED", color = if (verified) Ink.gold else Ink.quiet, fontSize = 13.sp)
-        }
-        CallButton(onCall)
-        Box {
-            Icon(
-                Icons.Rounded.MoreVert,
-                contentDescription = "More",
-                tint = Ink.muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable { menuOpen = true }
-                    .padding(8.dp)
-                    .size(22.dp)
-            )
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-                containerColor = Ink.surfaceRaised
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Sound", color = Ink.text) },
-                    onClick = { menuOpen = false; onSound() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Rename", color = Ink.text) },
-                    onClick = { menuOpen = false; onRename() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Block", color = Ink.sosLight) },
-                    onClick = { menuOpen = false; onBlock() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Remove", color = Ink.sosLight) },
-                    onClick = { menuOpen = false; onRemove() }
-                )
-            }
-        }
-    }
 }

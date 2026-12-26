@@ -101,6 +101,10 @@ sealed interface Route {
     data object Onboarding : Route
 
     data object LegacyMain : Route
+
+    data class Contact(val nodeIdHex: String) : Route
+
+    data class ContactSounds(val nodeIdHex: String) : Route
 }
 
 /**
@@ -149,6 +153,8 @@ private fun encodeRoute(route: Route): String = when (route) {
     Route.IncomingSos -> "sosincoming"
     Route.ReportProblem -> "report"
     Route.Onboarding -> "intro"
+    is Route.Contact -> "contact:" + route.nodeIdHex
+    is Route.ContactSounds -> "sounds:" + route.nodeIdHex
     is Route.HelpingSos -> "helping:" + route.sosIdHex
     is Route.MessageDetail -> "detail:" + route.id
 }
@@ -170,6 +176,8 @@ private fun decodeRoute(value: String): Route = when {
     value == "sosincoming" -> Route.IncomingSos
     value == "report" -> Route.ReportProblem
     value == "intro" -> Route.Onboarding
+    value.startsWith("contact:") -> Route.Contact(value.removePrefix("contact:"))
+    value.startsWith("sounds:") -> Route.ContactSounds(value.removePrefix("sounds:"))
     value.startsWith("helping:") -> Route.HelpingSos(value.removePrefix("helping:"))
     value.startsWith("detail:") -> Route.MessageDetail(value.removePrefix("detail:"))
     else -> Route.Main
@@ -377,7 +385,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         before += open
     }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF07111C))) {
+    SwipeBack(enabled = stack.size > 1, modifier = Modifier.fillMaxSize().background(Color(0xFF07111C))) {
         places.SaveableStateProvider(open.last()) {
         when (val route = stack.last()) {
             Route.Main -> HomeScreen(
@@ -480,10 +488,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onSosHistory = { push(Route.SosHistory) },
                 onRenameSelf = state::renameSelf,
                 onAddContact = { push(Route.AddPerson) },
-                onRenameContact = state::renameContact,
-                onRemoveContact = state::removeContact,
-                onBlockContact = state::blockContact,
-                onCall = { callLive(it.nodeId.toHex()) },
+                onContact = { push(Route.Contact(it.nodeId.toHex())) },
                 blockedCount = NetworkingRuntime.database.blocked().size,
                 onBlocked = { push(Route.Blocked) },
                 onBack = ::pop,
@@ -492,6 +497,47 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 modifier = modifier
             )
+
+            is Route.Contact -> {
+                val contact = state.contacts.firstOrNull { it.nodeId.toHex() == route.nodeIdHex }
+                if (contact == null) {
+                    // Deleted or blocked, here or somewhere else.
+                    LaunchedEffect(route) { pop() }
+                } else {
+                    ContactPage(
+                        contact = contact,
+                        sounds = AlertCenter.settings.forContact(route.nodeIdHex),
+                        onRename = { state.renameContact(contact, it) },
+                        onMessage = {
+                            state.beginTypedMessage()
+                            state.selectedRecipientHex = route.nodeIdHex
+                            push(Route.NewMessage)
+                        },
+                        onCall = { callLive(route.nodeIdHex) },
+                        onSounds = { push(Route.ContactSounds(route.nodeIdHex)) },
+                        onBlock = { state.blockContact(contact) },
+                        onDelete = { state.removeContact(contact) },
+                        onBack = ::pop,
+                        modifier = modifier
+                    )
+                }
+            }
+
+            is Route.ContactSounds -> {
+                var sounds by remember(route) { mutableStateOf(AlertCenter.settings.forContact(route.nodeIdHex)) }
+                ContactSoundPage(
+                    name = personName(route.nodeIdHex),
+                    settings = sounds,
+                    onChange = {
+                        sounds = it
+                        AlertCenter.settings.setForContact(route.nodeIdHex, it)
+                    },
+                    onPreview = { AlertCenter.preview(it, state.selectedLanguageCode) },
+                    onLeave = AlertCenter::stopPreview,
+                    onBack = ::pop,
+                    modifier = modifier
+                )
+            }
 
             Route.Onboarding -> OnboardingFlow(
                 initialName = state.selfName,

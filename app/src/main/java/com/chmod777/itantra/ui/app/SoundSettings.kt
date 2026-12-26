@@ -1,12 +1,6 @@
 package com.chmod777.itantra.ui.app
 
-import android.app.TimePickerDialog
-import android.content.Context
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import com.chmod777.itantra.rules.AutoSend
-import com.chmod777.itantra.rules.ContactAlertSettings
-import com.chmod777.itantra.service.SoundPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -34,13 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chmod777.itantra.crypto.toHex
-import com.chmod777.itantra.identity.TrustedContact
-import com.chmod777.itantra.rules.ContactSound
+import com.chmod777.itantra.rules.ClockStyle
 import com.chmod777.itantra.rules.DayWindow
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.rules.TestRing
@@ -117,16 +107,26 @@ internal fun ReceivingChoice(chosen: SosReceiving, onChoose: (SosReceiving) -> U
 
 @Composable
 internal fun QuietHours() {
-    val context = LocalContext.current
     val window by AlertCenter.settings.quietHours.collectAsState()
-    fun pick(minutes: Int, onPicked: (Int) -> Unit) = pickTime(context, minutes, onPicked)
     SwitchRow("Quiet hours", "Messages still arrive, without a sound. First responder alarms still ring.", window != null) { on ->
         AlertCenter.settings.setQuietHours(if (on) DayWindow(22 * 60, 7 * 60) else null)
     }
-    window?.let { now ->
-        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { pick(now.fromMinute) { AlertCenter.settings.setQuietHours(now.copy(fromMinute = it)) } }) { Text("From ${clock(now.fromMinute)}", color = Ink.gold, fontSize = 15.sp) }
-            TextButton(onClick = { pick(now.toMinute) { AlertCenter.settings.setQuietHours(now.copy(toMinute = it)) } }) { Text("to ${clock(now.toMinute)}", color = Ink.gold, fontSize = 15.sp) }
+    window?.let { now -> HoursRow(now, twelveHourClock(), AlertCenter.settings::setQuietHours) }
+}
+
+/** For the hours above and for each contact's own. */
+@Composable
+internal fun ClockChoice() {
+    val style by AlertCenter.settings.clockStyle.collectAsState()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Show hours as", color = Ink.muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        listOf(ClockStyle.PHONE to "Like the phone", ClockStyle.H12 to "AM/PM", ClockStyle.H24 to "24 h").forEach { (value, label) ->
+            val chosen = value == style
+            Text(
+                label, color = if (chosen) Ink.text else Ink.muted, fontSize = 13.sp, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(50)).background(if (chosen) Ink.surfaceRaised else Ink.night)
+                    .clickable { AlertCenter.settings.setClockStyle(value) }.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
         }
     }
 }
@@ -143,11 +143,6 @@ internal fun AutoSendChoice() {
         chosen, { chosen = it; AlertCenter.settings.autoSend = it },
     )
 }
-
-internal fun clock(minutes: Int) = "%02d:%02d".format(minutes / 60, minutes % 60)
-
-private fun pickTime(context: Context, minutes: Int, onPicked: (Int) -> Unit) =
-    TimePickerDialog(context, { _, h, m -> onPicked(h * 60 + m) }, minutes / 60, minutes % 60, true).show()
 
 /** Rings exactly like a real one, so that nobody finds out at night what their phone does not allow. */
 @Composable
@@ -171,55 +166,4 @@ internal fun TestRingRow(step: TestRing.Step, onTest: () -> Unit) {
         if (step is TestRing.Step.Counting) Text("${step.seconds}", color = Ink.gold, fontSize = 38.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 18.dp))
         else TextButton(onClick = onTest, enabled = ready) { Text("TEST RING", color = if (ready) Ink.gold else Ink.quiet, fontWeight = FontWeight.SemiBold) }
     }
-}
-
-@Composable
-internal fun ContactSoundDialog(contact: TrustedContact, onClose: () -> Unit) {
-    val person = contact.nodeId.toHex()
-    val context = LocalContext.current
-    var settings by remember(person) { mutableStateOf(AlertCenter.settings.forContact(person)) }
-    fun save(next: ContactAlertSettings) {
-        settings = next
-        AlertCenter.settings.setForContact(person, next)
-    }
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Ink.night,
-        title = { Text("When ${contact.localName} writes", color = Ink.text, fontSize = 20.sp) },
-        text = {
-          Column(Modifier.verticalScroll(rememberScrollState())) {
-            Choice(
-                listOf(
-                    Triple(ContactSound.CHIME, "Small chime", ""),
-                    Triple(ContactSound.VIBRATE, "Vibrate", ""),
-                    Triple(ContactSound.READ_ALOUD, "Read aloud", "Spoken at once, whoever is near you."),
-                    Triple(ContactSound.RING, "Ring loudly", "Like a phone call, once."),
-                ),
-                settings.sound,
-                { save(settings.copy(sound = it)) },
-            )
-            Spacer(Modifier.height(18.dp))
-            Text("Ring like an alarm", color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text("Also in silent mode, in quiet hours and with the phone locked. It rings for a minute, up to five times, until you look.", color = Ink.muted, fontSize = 13.sp, lineHeight = 18.sp)
-            Spacer(Modifier.height(8.dp))
-            SwitchRow("If it sounds serious", "This phone looks for words like \"accident\" or \"hospital\". It can miss some.", settings.ringIfSerious) { save(settings.copy(ringIfSerious = it)) }
-            Spacer(Modifier.height(8.dp))
-            SwitchRow("At certain hours", "Every message in these hours.", settings.priorityHours != null) { on ->
-                save(settings.copy(priorityHours = if (on) DayWindow(22 * 60, 7 * 60) else null))
-            }
-            settings.priorityHours?.let { hours ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { pickTime(context, hours.fromMinute) { save(settings.copy(priorityHours = hours.copy(fromMinute = it))) } }) { Text("From ${clock(hours.fromMinute)}", color = Ink.gold, fontSize = 15.sp) }
-                    TextButton(onClick = { pickTime(context, hours.toMinute) { save(settings.copy(priorityHours = hours.copy(toMinute = it))) } }) { Text("to ${clock(hours.toMinute)}", color = Ink.gold, fontSize = 15.sp) }
-                }
-            }
-            if (settings.ringIfSerious || settings.priorityHours != null) {
-                if (SoundPlayer.totalSilence(context)) WarningStrip("This phone is in total silence now. ${contact.localName}'s message cannot ring while it stays on.", Modifier.padding(top = 8.dp))
-                else if (!canCoverTheScreen(context)) WarningStrip("It will ring, but not light up a locked screen. Allow that under Setup.", Modifier.padding(top = 8.dp))
-                TestRingRow()
-            }
-          }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done", color = Ink.gold) } }
-    )
 }

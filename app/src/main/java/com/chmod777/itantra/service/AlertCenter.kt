@@ -32,6 +32,7 @@ import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.rules.SampleSentence
 import com.chmod777.itantra.rules.SeriousWords
 import com.chmod777.itantra.voice.LiveSession
 import com.chmod777.itantra.ui.app.CaptureSession
@@ -417,6 +418,21 @@ object AlertCenter {
         val id = "replay:$now"
         texts[id] = text to languageCode
         desk.say("me", id, now)
+        step()
+    }
+
+    /** Lets the user hear a sound in the settings. Read aloud says a harmless sentence, never a message. */
+    fun preview(sound: ContactSound, languageCode: String) {
+        val id = desk.preview(sound, SystemClock.elapsedRealtime())
+        if (sound == ContactSound.READ_ALOUD) {
+            val language = languageCode.takeIf { it in SampleSentence.ALL } ?: "en"
+            texts[id] = SampleSentence.ALL.getValue(language) to language
+        }
+        step()
+    }
+
+    fun stopPreview() {
+        desk.stopPreview()
         step()
     }
 

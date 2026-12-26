@@ -179,4 +179,45 @@ class AlertDeskTest {
         run(300)
         assertEquals(emptyList<Any>(), heard)
     }
+
+    @Test
+    fun `every sound can be tried out, also the one that is already chosen`() {
+        desk.preview(ContactSound.CHIME, now); run(2)
+        desk.preview(ContactSound.CHIME, now); run(2)
+        desk.preview(ContactSound.RING, now); run(6)
+        desk.preview(ContactSound.READ_ALOUD, now); run(5)
+        assertEquals(listOf(Tone.CHIME, Tone.CHIME, Tone.RING, Tone.SPEECH), heard.map { it.second })
+        assertEquals("nothing goes on by itself", null, playing)
+        assertEquals(emptyList<Long>(), shakes)
+        desk.preview(ContactSound.VIBRATE, now); run(1)
+        assertEquals(1, shakes.size)
+        assertFalse(desk.hasWork)
+    }
+
+    @Test
+    fun `a second tap starts the ringing again, and leaving the page ends it`() {
+        desk.preview(ContactSound.RING, now); run(1)
+        desk.preview(ContactSound.READ_ALOUD, now); run(1)
+        assertEquals(Tone.SPEECH, playing?.tone)
+        desk.stopPreview(); run(1)
+        assertNull(playing)
+    }
+
+    @Test
+    fun `an SOS alarm ends a preview, and a preview never covers or outlives one`() {
+        desk.preview(ContactSound.RING, now); run(1)
+        sos("1", FIRST_RESPONDER); run(1)
+        assertEquals(Tone.ALARM, playing?.tone)
+        desk.preview(ContactSound.RING, now); run(1)
+        assertEquals(Tone.ALARM, playing?.tone)
+        desk.onSosListSeen(); run(1)
+        assertNull("the preview did not wait for its turn", playing)
+    }
+
+    @Test
+    fun `a preview counts towards no limit`() {
+        repeat(20) { desk.preview(ContactSound.CHIME, now); run(2) }
+        heard.clear()
+        assertEquals(MessageAlert.CHIME, message("m1"))
+    }
 }

@@ -15,7 +15,7 @@ class SoundArbiterTest {
     fun `the higher sound wins, in the agreed order`() {
         val left = all.toMutableList()
         val order = generateSequence { arbiter.winner(left, idle, 100)?.also { left -= it } }.map { it.kind }.toList()
-        assertEquals(listOf(SoundKind.OWN_SOS, SoundKind.RESPONDER_ALARM, SoundKind.PRIORITY_RING, SoundKind.SPEECH, SoundKind.CHIME), order)
+        assertEquals(listOf(SoundKind.OWN_SOS, SoundKind.RESPONDER_ALARM, SoundKind.PRIORITY_RING, SoundKind.SPEECH, SoundKind.CHIME, SoundKind.PREVIEW), order)
     }
 
     @Test

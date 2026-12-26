@@ -98,6 +98,8 @@ data class PlanConfig(
 
     /** "Ring loudly" for an ordinary contact: one ring, no repeats. */
     val contactRingMs: Long = 8 * SECOND,
+    /** Long enough to know the ringing when it is tried out in the settings. */
+    val previewRingMs: Long = 3 * SECOND,
 
     // --- Clashes ---
     /** "Test ring": the seconds it counts down, enough to lock the phone, and how long it rings. */

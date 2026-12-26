@@ -2,6 +2,7 @@ package com.chmod777.itantra.service
 
 import android.content.Context
 import com.chmod777.itantra.rules.AutoSend
+import com.chmod777.itantra.rules.ClockStyle
 import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.DayWindow
@@ -17,6 +18,14 @@ class AlertSettings(context: Context) {
     fun setQuietHours(window: DayWindow?) {
         prefs.edit().putString(QUIET, text(window)).apply()
         mutableQuiet.value = window
+    }
+
+    private val mutableClock = MutableStateFlow(ClockStyle.entries.firstOrNull { it.name == prefs.getString(CLOCK, null) } ?: ClockStyle.PHONE)
+    val clockStyle: StateFlow<ClockStyle> = mutableClock
+
+    fun setClockStyle(style: ClockStyle) {
+        prefs.edit().putString(CLOCK, style.name).apply()
+        mutableClock.value = style
     }
 
     /** When a dictated message goes out by itself. */
@@ -47,6 +56,7 @@ class AlertSettings(context: Context) {
     private companion object {
         const val QUIET = "quiet_hours"
         const val AUTO_SEND = "auto_send"
+        const val CLOCK = "clock_style"
         const val CONTACT = "contact:"
     }
 }

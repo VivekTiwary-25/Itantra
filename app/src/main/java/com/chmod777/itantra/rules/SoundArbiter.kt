@@ -1,7 +1,7 @@
 package com.chmod777.itantra.rules
 
 /** Highest first. A real phone call is above all of these and silences them all. */
-enum class SoundKind { OWN_SOS, RESPONDER_ALARM, PRIORITY_RING, SPEECH, CHIME }
+enum class SoundKind { OWN_SOS, RESPONDER_ALARM, PRIORITY_RING, SPEECH, CHIME, PREVIEW }
 
 /**
  * One sound at a time, and the higher one wins. Whatever loses still vibrates and shows its card,

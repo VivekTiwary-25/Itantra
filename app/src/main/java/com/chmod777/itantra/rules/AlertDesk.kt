@@ -25,6 +25,7 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
     private var playing: Sound? = null
     private var playingSinceMs = 0L
     private var buzz: Buzz? = null
+    private var previews = 0
 
     /** False when nothing is due, so the caller can stop calling [step] every second. */
     val hasWork: Boolean get() = waiting.isNotEmpty() || priority.isNotEmpty() || playing != null || sosRules.nextTickAt() != null
@@ -100,6 +101,26 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
     /** The "Test ring" button: the same ring as the real one, until [onPersonSeen]. */
     fun testRing(person: String, nowMs: Long) { priority[person] = PriorityRing(config, nowMs) }
 
+    // ------------------------------------------------------------------ trying out a sound
+
+    /**
+     * Plays what the user has just tapped in the sound settings, at once and again on every tap. It
+     * counts towards no limit, and any real sound takes its place. Returns the id of what is played.
+     */
+    fun preview(sound: ContactSound, nowMs: Long): String {
+        stopPreview()
+        val id = PREVIEW + previews++
+        when (sound) {
+            ContactSound.VIBRATE -> buzz = Buzz.NORMAL
+            ContactSound.CHIME -> offer(Sound(id, SoundKind.PREVIEW, Tone.CHIME, nowMs))
+            ContactSound.RING -> offer(Sound(id, SoundKind.PREVIEW, Tone.RING, nowMs, config.previewRingMs))
+            ContactSound.READ_ALOUD -> offer(Sound(id, SoundKind.PREVIEW, Tone.SPEECH, nowMs))
+        }
+        return id
+    }
+
+    fun stopPreview() { waiting.keys.removeAll { it.startsWith(PREVIEW) } }
+
     // ------------------------------------------------------------------ the one loudspeaker
 
     private fun offer(sound: Sound) {
@@ -127,7 +148,8 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
         playing?.let { if (it.lastsMs != null && nowMs - playingSinceMs >= it.lastsMs) waiting.remove(it.id, it) }
 
         val winner = arbiter.winner(waiting.values.map { SoundArbiter.Request(it.id, it.kind, it.sinceMs) }, phone, nowMs)?.let { waiting.getValue(it.id) }
-        // Whatever has to wait says so once, by shaking.
+        // Whatever has to wait says so once, by shaking. A preview is for this moment only and never waits.
+        if (winner?.kind != SoundKind.PREVIEW) stopPreview()
         if (fresh.any { it in waiting && it != winner?.id }) buzz = Buzz.NORMAL
         fresh.clear()
 
@@ -144,5 +166,6 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
         const val OWN = "own-sos"
         const val CHIME = "chime"
         const val PRIORITY = "priority:"
+        const val PREVIEW = "preview:"
     }
 }
