@@ -77,6 +77,8 @@ data class PlanConfig(
     val helpingToneMs: Long = 2 * SECOND,
     /** How long one ring of the alarm lasts. */
     val alarmRingMs: Long = 30 * SECOND,
+    /** Of the phone's loudest alarm volume. */
+    val alarmVolumePercent: Int = 100,
 
     // --- Message sounds ---
     val personQuietMs: Long = 60 * SECOND,
@@ -91,6 +93,8 @@ data class PlanConfig(
     val ringForMs: Long = 1 * MINUTE,
     val ringPauseMs: Long = 2 * MINUTE,
     val ringTimes: Int = 5,
+    /** Of the phone's loudest alarm volume. */
+    val priorityVolumePercent: Int = 80,
 
     /** "Ring loudly" for an ordinary contact: one ring, no repeats. */
     val contactRingMs: Long = 8 * SECOND,
