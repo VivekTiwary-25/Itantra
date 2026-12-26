@@ -81,7 +81,7 @@ class RadioSession(
     metrics: JsonlMetricsRecorder,
     private val dtn: DtnNode,
     private val sos: SosManager,
-    people: PeopleManager,
+    private val people: PeopleManager,
     staticKey: NoiseStaticKey,
 ) {
     // Radio-facing background work must never take the whole app down: a send on a dying link
