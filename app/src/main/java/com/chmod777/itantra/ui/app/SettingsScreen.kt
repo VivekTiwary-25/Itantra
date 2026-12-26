@@ -302,7 +302,7 @@ private fun ContactRow(contact: TrustedContact, onCall: () -> Unit, onRename: ()
             Text(contact.localName, color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
             val verified = contact.trustMethod == TrustMethod.QR_VERIFIED
-            Text(verifiedWord(verified), color = if (verified) Ink.gold else Ink.quiet, fontSize = 13.sp)
+            Text(verifiedWord(verified) + if (contact.realApp) "" else " · $APP_NOT_VERIFIED", color = if (verified) Ink.gold else Ink.quiet, fontSize = 13.sp)
         }
         CallButton(onCall)
         Box {

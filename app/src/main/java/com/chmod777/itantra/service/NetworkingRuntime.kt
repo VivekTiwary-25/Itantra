@@ -17,6 +17,7 @@ import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.BundleOrigin
 import com.chmod777.itantra.dtn.DtnClock
+import com.chmod777.itantra.dtn.DtnEvent
 import com.chmod777.itantra.dtn.DtnNode
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
 import com.chmod777.itantra.identity.KeyManager
@@ -108,6 +109,15 @@ class RadioSession(
         ble.start()
         rfcomm.listen()
         scope.launch { sos.signal.collect { tellNearbyPhones() } }
+        scope.launch {
+            dtn.events.collect {
+                when (it) {
+                    is DtnEvent.MessageDelivered -> it.directPeer?.let { key -> people.onHeardFrom(it.from, key) }
+                    is DtnEvent.LiveSignalled -> it.directPeer?.let { key -> people.onHeardFrom(it.from, key) }
+                    else -> Unit
+                }
+            }
+        }
         scope.launch {
             // Listening costs the most battery, so it is only brisk while there is something to hand over.
             while (isActive) {
