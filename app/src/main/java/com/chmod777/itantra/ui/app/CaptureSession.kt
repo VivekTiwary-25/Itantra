@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.chmod777.itantra.speechtext.DigitWriter
 import com.chmod777.itantra.LATENCY_TAG
 import com.chmod777.itantra.PcmRecorder
 import com.chmod777.itantra.WAV_HEADER_SIZE
@@ -150,6 +151,11 @@ internal object CaptureSession {
         runCatching { fileOrNull?.takeIf { it.exists() }?.outputStream()?.close() }
     }
 
+    private val writers = java.util.concurrent.ConcurrentHashMap<String, DigitWriter>()
+
+    /** What was heard, with phone numbers, amounts and times as digits. */
+    fun written(text: String, languageCode: String): String = writers.getOrPut(languageCode) { DigitWriter(languageCode) }.write(text)
+
     /**
      * Runs the recognizer over the take just recorded. [micGranted] only decides which message an
      * empty file earns: no samples with the microphone off is a blocked microphone, and no
@@ -171,7 +177,7 @@ internal object CaptureSession {
                 return@launch
             }
             val text = try {
-                speech.transcribe(file.absolutePath, languageCode)
+                written(speech.transcribe(file.absolutePath, languageCode), languageCode)
             } catch (e: Throwable) {
                 Log.e(LATENCY_TAG, "[$source] transcribe failed lang=$languageCode", e)
                 captureError = CaptureError.TRANSCRIBE_FAILED

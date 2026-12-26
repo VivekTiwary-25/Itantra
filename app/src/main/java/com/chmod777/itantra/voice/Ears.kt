@@ -43,7 +43,7 @@ internal object Ears {
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             for (spoken in pieces) {
                 val started = SystemClock.elapsedRealtime()
-                val text = runCatching { CaptureSession.speech.transcribe(spoken.samples, spoken.language) }
+                val text = runCatching { CaptureSession.written(CaptureSession.speech.transcribe(spoken.samples, spoken.language), spoken.language) }
                     .onFailure { Log.e(LATENCY_TAG, "piece failed lang=${spoken.language}", it) }.getOrDefault("")
                 NetworkingRuntime.metrics.record(
                     "piece_heard", mapOf("lang" to spoken.language, "audio_ms" to spoken.samples.size / 16, "took_ms" to SystemClock.elapsedRealtime() - started, "chars" to text.length),

@@ -157,7 +157,6 @@ internal abstract class NumberReader(protected val n: NumberWords) {
         val SHORT_NUMBER = Regex("(?<![\\d.,])\\d{3,4}(?![\\d,.]*\\d)")
 
         /** Indian emergency and help numbers. In a message that speaks of calling, these are said digit by digit. */
-        val HELPLINES = setOf("100", "101", "102", "104", "108", "112", "139", "181", "1070", "1073", "1077", "1078", "1091", "1098", "1930")
         val YEAR = Regex("\\d{4}")
         val LATIN_CUES = listOf("phone", "mobile", "mob", "tel", "call", "dial", "helpline", "pin", "pincode", "otp", "code", "whatsapp", "number", "no")
         val UNIT_NAMES = mapOf(
@@ -169,6 +168,9 @@ internal abstract class NumberReader(protected val n: NumberWords) {
         )
     }
 }
+
+/** Read and written one digit at a time, although they are short. */
+internal val HELPLINES = setOf("100", "101", "102", "104", "108", "112", "139", "181", "1070", "1073", "1077", "1078", "1091", "1098", "1930")
 
 internal class IndianNumberReader(private val w: SpokenWords) : NumberReader(IndianNumberWords(w)) {
     override val plus = w.plus
