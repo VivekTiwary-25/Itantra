@@ -84,6 +84,14 @@ class TtsHelper(private val context: Context) {
         }
     }
 
+    /** What would be heard, without making a sound, and its sample rate. For checking the voices on a phone. */
+    internal fun render(text: String, languageCode: String): Pair<FloatArray, Int> = synchronized(lock) {
+        val voice = voice(languageCode)
+        val spoken = voice.cleaner.clean(text)
+        val parts = spoken.chunks.indices.map { synthesise(voice.engine, spoken, it) }
+        parts.fold(FloatArray(0)) { all, part -> all + part } to voice.engine.sampleRate()
+    }
+
     /** Releases native engines and any audio resources. Safe to call repeatedly. */
     fun release() {
         synchronized(lock) {

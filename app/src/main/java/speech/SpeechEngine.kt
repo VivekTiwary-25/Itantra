@@ -13,7 +13,7 @@ import java.io.RandomAccessFile
 class SpeechEngine(context: Context) {
 
     private val recognizerManager = SpeechRecognizerManager(context)
-    private val ttsHelper = TtsHelper(context)
+    internal val ttsHelper = TtsHelper(context)
 
     fun transcribe(wavFilePath: String, languageCode: String): String {
         val (samples, sampleRate) = readWavAsFloatArray(wavFilePath)
@@ -25,7 +25,7 @@ class SpeechEngine(context: Context) {
         recognize(FloatArray(samples.size) { samples[it] / 32768.0f }, 16_000, languageCode)
 
     /** One at a time: changing the language frees the model that another thread may be using. */
-    private fun recognize(samples: FloatArray, sampleRate: Int, languageCode: String): String = synchronized(recognizerManager) {
+    internal fun recognize(samples: FloatArray, sampleRate: Int, languageCode: String): String = synchronized(recognizerManager) {
         recognizerManager.recognizeAudio(
             samples = samples,
             sampleRate = sampleRate,
