@@ -26,6 +26,7 @@ import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.SignalBand
 import com.chmod777.itantra.session.SessionFeature
 import com.chmod777.itantra.session.SessionHandle
+import com.chmod777.itantra.session.signalIdHex
 import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +129,7 @@ class PeopleManager(
         var givenUp = false
     }
 
-    private class Request(var sessionKey: String, val person: IdentityCapsuleV1, val tagHex: String?)
+    private class Request(var sessionKey: String, val device: String, val person: IdentityCapsuleV1, val tagHex: String?)
 
     private val lock = Any()
     private val shown = ArrayList<Shown>()
@@ -315,7 +316,7 @@ class PeopleManager(
         val sessions = radio.sessions()
         asks.forEach { (shortId, ask) ->
             if (ask.sessionKey != null || ask.givenUp) return@forEach
-            val handle = sessions.firstOrNull { it.peerShortIdHex == shortId } ?: return@forEach
+            val handle = sessions.firstOrNull { it.peerShortIdHex == shortId } ?: sessions.firstOrNull { it.signalIdHex == shortId } ?: return@forEach
             ask.sessionKey = handle.peerSessionKey
             askForBlockKey(handle)
         }
@@ -371,11 +372,11 @@ class PeopleManager(
             return
         }
         if (tagHex != null && waiting.values.any { it.tagHex == tagHex }) return
-        if (!requestsPerSession.tryAcquire(handle.peerSessionKey, now) || !requestsPerPhone.tryAcquire("all", now)) return
-        // One connection is one phone, and one phone is one person.
-        waiting.values.removeAll { it.sessionKey == handle.peerSessionKey }
+        if (!requestsPerSession.tryAcquire(handle.peerSessionKey, now) || !requestsPerPhone.tryAcquire(handle.sourceKey, now)) return
+        // One device is one person, however often it connects. So nobody uses up the room of others.
+        waiting.values.removeAll { it.sessionKey == handle.peerSessionKey || it.device == handle.sourceKey }
         if (waiting.size >= plan.personRequestsMax) waiting.remove(waiting.entries.firstOrNull { session(it.value.sessionKey) == null }?.key ?: return)
-        waiting[node] = Request(handle.peerSessionKey, person, tagHex)
+        waiting[node] = Request(handle.peerSessionKey, handle.sourceKey, person, tagHex)
         metrics.record("person_request", emptyMap())
     }
 
@@ -666,7 +667,7 @@ class PeopleManager(
         }
         wanted += asks.filter { !it.value.arrived && !it.value.givenUp }.keys
         if (looking) wanted += closest(heard.map { it.shortIdHex to it.signalDbm })
-        mutableWants.value = wanted - linked.keys
+        mutableWants.value = wanted.map { it.substringBefore('~') }.toSet() - sessions.map { it.signalIdHex }.toSet()
     }
 
     private fun request(id: String, r: Request): PersonRequest {

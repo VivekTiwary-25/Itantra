@@ -23,6 +23,7 @@ import com.chmod777.itantra.rules.AskSchedule
 import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.SessionHandle
+import com.chmod777.itantra.session.signalIdHex
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.security.MessageDigest
@@ -200,8 +201,8 @@ internal class AskerSide(private val s: SosShared) {
     /** Short IDs to connect to, and the helper whose connection matters most. */
     fun wants(): Set<String> {
         val own = incident ?: return emptySet()
-        val linked = s.radio.sessions().map { it.peerShortIdHex }.toSet()
-        val targets = own.asked.filter { !it.value.confirmed }.keys + listOfNotNull(own.helperShortId)
+        val linked = s.radio.sessions().map { it.signalIdHex }.toSet()
+        val targets = own.asked.filter { !it.value.confirmed }.keys.map { it.substringBefore('~') }.toSet() + listOfNotNull(own.helperShortId)
         return targets - linked
     }
 
@@ -209,8 +210,11 @@ internal class AskerSide(private val s: SosShared) {
     fun keeps(): Set<String> {
         val own = incident ?: return emptySet()
         val justAsked = own.asked.filter { !it.value.confirmed && it.value.sessionKey != null && s.now - it.value.offeredAtMs < s.plan.sosVisitMs }
-        return justAsked.keys.take(s.plan.linksForSosNearby).toSet() + listOfNotNull(own.helperShortId)
+        return justAsked.keys.take(s.plan.linksForSosNearby).toSet() + listOfNotNull(helperName(own))
     }
+
+    /** What its connection is called now, or its short ID when there is none. */
+    private fun helperName(own: Incident) = s.session(own.helperKey)?.peerShortIdHex ?: own.helperShortId
 
     // ------------------------------------------------------------------ time
 
@@ -254,7 +258,7 @@ internal class AskerSide(private val s: SosShared) {
         } + sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
             .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null, connected = true) }
         val declinedIds = sessions.filter { it.peerSessionKey in own.declined }.map { it.peerShortIdHex }
-        val skip = own.asked.keys + declinedIds + own.retryAt.keys + listOfNotNull(own.helperShortId)
+        val skip = own.asked.keys + declinedIds + own.retryAt.keys + listOfNotNull(own.helperShortId, helperName(own))
         val normal = own.asked.values.filter { it.receiving == SosReceiving.NORMAL && it.counts }
         val real = normal.count { it.confirmed || it.sessionKey != null || now - it.sinceMs < s.plan.askProveMs }
         // Phones that are connected already cost nothing. For the others there are only a few places.
@@ -300,7 +304,7 @@ internal class AskerSide(private val s: SosShared) {
         val again = own.helperKey == key
         if (!again) countTime(own)
         own.helperKey = key
-        own.helperShortId = handle.peerShortIdHex
+        own.helperShortId = handle.signalIdHex
         own.helperSecret = secret
         if (!again) {
             own.promise = HelperPromise(s.plan, s.now, own.heldMs[key] ?: 0)
@@ -322,7 +326,7 @@ internal class AskerSide(private val s: SosShared) {
         val old = own.helperKey ?: return
         val key = handle.peerSessionKey
         own.helperKey = key
-        own.helperShortId = handle.peerShortIdHex
+        own.helperShortId = handle.signalIdHex
         own.askedSessions += key
         own.receivedSessions += key
         own.chatFrom[key] = own.chatFrom[old] ?: own.chatSequence
@@ -449,7 +453,7 @@ internal class AskerSide(private val s: SosShared) {
         val own = incident ?: return
         val key = handle.peerSessionKey
         if (own.helperKey == key) {
-            own.helperShortId = handle.peerShortIdHex
+            own.helperShortId = handle.signalIdHex
             own.promise?.linkBack(s.now)
             confirm(own, handle)
         } else if (key in own.receivedSessions) {

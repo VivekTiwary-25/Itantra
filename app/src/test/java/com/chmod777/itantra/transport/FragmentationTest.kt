@@ -163,12 +163,14 @@ class FragmentationTest {
         val sec = 1_000_000_000L
         // Regression (two phones, Android 16): our old client link was dead on the peer's side and
         // the peer re-dialled 60 s later; keeping the old link stalled reconnection for ~40 s.
-        assertEquals(Duplicate.WAIT_FOR_PROOF, policy.onDuplicate(low, high, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 60 * sec))
+        assertEquals(Duplicate.KEEP_NEWER, policy.onDuplicate(low, high, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 60 * sec, proven = true))
         // Genuine collision within the window: the smaller short ID's initiated link wins on both sides.
-        assertEquals(Duplicate.KEEP_OLDER, policy.onDuplicate(low, high, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 2 * sec))
-        assertEquals(Duplicate.KEEP_NEWER, policy.onDuplicate(high, low, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 2 * sec))
+        assertEquals(Duplicate.KEEP_OLDER, policy.onDuplicate(low, high, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 2 * sec, proven = true))
+        assertEquals(Duplicate.KEEP_NEWER, policy.onDuplicate(high, low, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 2 * sec, proven = true))
+        // Until the handshake has shown that it is the same phone, nothing is closed.
+        assertEquals(Duplicate.WAIT_FOR_PROOF, policy.onDuplicate(high, low, LinkRole.INITIATOR, 0, LinkRole.RESPONDER, 2 * sec))
         // A second link in the same role is always a newer session.
-        assertEquals(Duplicate.WAIT_FOR_PROOF, policy.onDuplicate(low, high, LinkRole.RESPONDER, 0, LinkRole.RESPONDER, 1))
+        assertEquals(Duplicate.KEEP_NEWER, policy.onDuplicate(low, high, LinkRole.RESPONDER, 0, LinkRole.RESPONDER, 1, proven = true))
     }
 
     @Test

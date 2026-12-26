@@ -48,8 +48,11 @@ interface PeerLink {
 
     suspend fun close()
 
-    /** The handshake proved that this link and [older] lead to the same phone. This one takes its place. */
-    fun replaces(older: PeerLink) = Unit
+    /**
+     * The handshake proved that this link and [older] lead to the same phone. True: this one takes its place.
+     * False: both phones called at the same moment, and the older one is the one that both of them keep.
+     */
+    fun replaces(older: PeerLink): Boolean = true
 
     enum class State { IDLE, CONNECTING, READY, CLOSING, CLOSED, FAILED }
 }
