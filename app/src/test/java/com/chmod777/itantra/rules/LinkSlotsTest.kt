@@ -39,7 +39,7 @@ class LinkSlotsTest {
     }
 
     @Test
-    fun `a phone that is still saying hello is not cut off, but only for five seconds`() {
+    fun `a phone that is still saying hello is not cut off, but only for a moment`() {
         fun hello(openMs: Long) = LinkSlot("h", sos = false, keep = false, openForMs = openMs, greeting = true)
         val rest = List(5) { accepted(it) }
         assertEquals("it may be the helper who comes back", Decision.Wait, slots.forSos(rest + hello(300)))
@@ -82,5 +82,21 @@ class LinkSlotsTest {
         assertEquals(Pace.FAST, signal(sos = true, responder = false, heard = 50))
         assertEquals(Pace.MEDIUM, signal(sos = false, responder = false, heard = 50))
         assertEquals(Pace.SLOW, RadioPace.of(false, false, false, 3, false, config).listen)
+    }
+
+    @Test
+    fun `phones that connect and never say who they are do not hold up an SOS`() {
+        fun silent(i: Int, openMs: Long, sos: Boolean = false) = LinkSlot("q$i", sos, keep = false, openForMs = openMs, greeting = true)
+        val honest = List(5) { ordinary(it) }
+        assertEquals("an honest handshake took at most half a second on two phones", Decision.OpenAfterDropping("m0"), slots.forSos(honest + silent(1, 1_900)))
+        assertEquals("a silent one goes before anyone who can really be asked", Decision.OpenAfterDropping("q1"), slots.forSos(honest + silent(1, 2_000)))
+        assertEquals("also when this phone had chosen it for its SOS", Decision.OpenAfterDropping("q1"), slots.forSos(List(5) { asked(it) } + silent(1, 2_000, sos = true)))
+        assertEquals("nobody who is coming is touched", Decision.Wait, slots.forSos(List(5) { accepted(it) } + silent(1, 1_000)))
+    }
+
+    @Test
+    fun `for an SOS the phones that never answered are tried last, and the others in the order of the last visit`() {
+        val visits = mapOf("a" to 500L, "b" to 100L, "silent" to 1L)
+        assertEquals(listOf("new", "b", "a", "silent"), LinkSlots.sosOrder(listOf("silent", "a", "new", "b"), neverAnswered = setOf("silent"), lastVisitMs = visits))
     }
 }

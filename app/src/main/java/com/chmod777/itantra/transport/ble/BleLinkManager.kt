@@ -88,6 +88,8 @@ class BleLinkManager(
     private val sosLinks = ConcurrentHashMap.newKeySet<String>()
     /** When a peer was last connected, so that in a crowd everyone gets a turn. */
     private val lastVisitMs = ConcurrentHashMap<String, Long>()
+    /** Phones whose last connection ended before they said who they are. */
+    private val neverAnswered: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** This phone's own short ID as it is in the air now. It changes from time to time. */
     val shortId: ByteArray get() = localShortId
@@ -222,6 +224,7 @@ class BleLinkManager(
         val now = clock.elapsedMs()
         observations.entries.removeIf { now - it.value.lastSeenMs > config.peerStaleMs * 4 }
         if (lastVisitMs.size > MAX_VISITS) lastVisitMs.entries.removeIf { now - it.value > REVISIT_MS }
+        if (neverAnswered.size > MAX_VISITS) neverAnswered.retainAll(lastVisitMs.keys)
         server.sweep()
         links.values.forEach { it.sweepReassembly() }
         if (!scanner.scanning || scanDue) startScan()
@@ -234,7 +237,8 @@ class BleLinkManager(
         val sosWaiting = unlinked.any { (id, o) -> o.hit.payload.sosActive && now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
         slots.toDrop(openSlots(now), sosNearby, waiting, sosWaiting).forEach { drop(it, "making room") }
         val (forSos, forMessages) = unlinked.partition { it.key in wanted }
-        forSos.forEach { (id, observation) -> consider(id, observation, now, forSos = true, sosNearby) }
+        val byId = forSos.associate { it.key to it.value }
+        LinkSlots.sosOrder(byId.keys.toList(), neverAnswered, lastVisitMs).forEach { id -> consider(id, byId.getValue(id), now, forSos = true, sosNearby) }
         // Whoever has not been visited for longest comes first.
         forMessages.sortedBy { lastVisitMs[it.key] ?: Long.MIN_VALUE }.forEach { (id, observation) -> consider(id, observation, now, forSos = false, sosNearby) }
         publishPeers(now)
@@ -338,6 +342,7 @@ class BleLinkManager(
             linkedAddresses.remove(link)
             nameIsFree(peerId)
             lastVisitMs[peerId] = clock.elapsedMs()
+            if (link.greeting) neverAnswered += peerId else neverAnswered -= peerId
             if (!links.containsKey(peerId)) sosLinks -= peerId
             publishStatus()
         }

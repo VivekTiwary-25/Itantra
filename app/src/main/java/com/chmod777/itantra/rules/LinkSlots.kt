@@ -22,10 +22,12 @@ class LinkSlots(private val config: PlanConfig) {
 
     fun forSos(open: List<LinkSlot>): Decision {
         if (open.size < config.maxLinks) return Decision.Open
+        // Whoever has not said who it is by now is no use to an SOS, even if this phone had picked it.
+        val silent = open.filter { it.greeting && mayGo(it) }.maxByOrNull { it.openForMs }
         val ordinary = open.filter { !it.sos && mayGo(it) }.maxByOrNull { it.openForMs }
         // A phone that has been asked keeps the request on its screen, so its connection can go.
         val asked = open.filter { it.sos && mayGo(it) && it.openForMs >= config.sosVisitMs }.maxByOrNull { it.openForMs }
-        return (ordinary ?: asked)?.let { Decision.OpenAfterDropping(it.id) } ?: Decision.Wait
+        return (silent ?: ordinary ?: asked)?.let { Decision.OpenAfterDropping(it.id) } ?: Decision.Wait
     }
 
     fun forMessages(open: List<LinkSlot>, sosNearby: Boolean): Decision =
@@ -46,6 +48,12 @@ class LinkSlots(private val config: PlanConfig) {
         if (over.isNotEmpty() || !othersWaiting) return over.map { it.id }
         val full = open.count { !it.sos } >= ordinaryPlaces(sosNearby)
         return if (full) ordinary.filter { it.openForMs >= config.longVisitMs }.take(1).map { it.id } else emptyList()
+    }
+
+    companion object {
+        /** In which order an SOS tries the phones around it. */
+        fun sosOrder(ids: List<String>, neverAnswered: Set<String>, lastVisitMs: Map<String, Long>): List<String> =
+            ids.sortedWith(compareBy({ it in neverAnswered }, { lastVisitMs[it] ?: Long.MIN_VALUE }))
     }
 }
 
