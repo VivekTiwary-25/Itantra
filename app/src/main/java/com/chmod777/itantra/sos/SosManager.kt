@@ -61,6 +61,8 @@ class SosManager(
     /** Someone who needs help themselves is not asked. The other phone may not know that yet. */
     private val helper = HelperSide(s, config) { if (asker.isOpen) SosReceiving.OFF else receiving }
     private var ticker: Job? = null
+    /** The connections Bluetooth was last told never to end. */
+    private var kept = emptySet<String>()
 
     /** This phone's own SOS, or null. */
     val outgoing: StateFlow<OutgoingSosState?> = asker.state
@@ -84,6 +86,9 @@ class SosManager(
             block()
         } finally {
             keepTime()
+            // At once: in a crowd Bluetooth makes room all the time, and must not end the connection to a new helper.
+            val keep = asker.keeps() + helper.keeps()
+            if (keep != kept) tellRadio(keep)
         }
     }
 
@@ -105,7 +110,12 @@ class SosManager(
     private fun step() {
         asker.tick()
         helper.tick()
-        s.radio.setNeeds(asker.wants() + helper.wants(), asker.keeps() + helper.keeps())
+        tellRadio(asker.keeps() + helper.keeps())
+    }
+
+    private fun tellRadio(keep: Set<String>) {
+        kept = keep
+        s.radio.setNeeds(asker.wants() + helper.wants(), keep)
     }
 
     // ---------------------------------------------------------------- the sender
