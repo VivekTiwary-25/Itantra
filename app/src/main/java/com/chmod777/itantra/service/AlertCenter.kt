@@ -66,8 +66,9 @@ object AlertCenter {
 
     private val texts = HashMap<String, Pair<String, String>>()
     private val serious = HashMap<String, SeriousWords>()
-    @Volatile private var sounding = false
-    @Volatile private var lastSoundMs = -1_000_000L
+    /** A tone is playing. Speech says for itself when it can be heard. */
+    @Volatile private var toneOn = false
+    @Volatile private var lastToneMs = -1_000_000L
     private var sosCardWanted = false
     private var again = 0
 
@@ -411,7 +412,11 @@ object AlertCenter {
     // ------------------------------------------------------------------ the loudspeaker
 
     /** True while this phone makes a sound, and for the moment after it that a room needs to go quiet. */
-    internal fun hearsItself() = sounding || SystemClock.elapsedRealtime() - lastSoundMs < PlanConfig.DEFAULT.ownVoiceTailMs
+    internal fun hearsItself(): Boolean {
+        val voice = CaptureSession.speech
+        // Preparing a sentence can take seconds. What the user says meanwhile must not be lost.
+        return toneOn || voice.audible || SystemClock.elapsedRealtime() - maxOf(lastToneMs, voice.lastAudibleMs) < PlanConfig.DEFAULT.ownVoiceTailMs
+    }
 
     val inCall: Boolean get() = player.inCall
 
@@ -434,7 +439,7 @@ object AlertCenter {
     }
 
     private fun startSound(sound: Sound) {
-        sounding = true
+        toneOn = sound.tone != Tone.SPEECH
         NetworkingRuntime.metrics.record("sound_start", mapOf("tone" to sound.tone.name, "kind" to sound.kind.name))
         if (sound.tone != Tone.SPEECH) {
             player.start(sound.tone) { ended(sound.id) }
@@ -463,8 +468,8 @@ object AlertCenter {
     }
 
     private fun quiet() {
-        lastSoundMs = SystemClock.elapsedRealtime()
-        sounding = false
+        if (toneOn) lastToneMs = SystemClock.elapsedRealtime()
+        toneOn = false
     }
 
     private fun ended(id: String) {

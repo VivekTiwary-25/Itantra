@@ -40,6 +40,10 @@ class SpeechEngine(context: Context) {
     /** Safe from any thread, also while [speak] is running. */
     fun stopSpeaking() = ttsHelper.stopSpeaking()
 
+    /** True only while a voice can really be heard. */
+    val audible: Boolean get() = ttsHelper.audible
+    val lastAudibleMs: Long get() = ttsHelper.lastAudibleMs
+
     /** True when [languageCode] has a real voice, as opposed to one Speech can only transcribe. */
     fun canSpeak(languageCode: String): Boolean = ttsHelper.isSupported(languageCode)
 
