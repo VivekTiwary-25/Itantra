@@ -134,6 +134,8 @@ data class PlanConfig(
     val linksForSosNearby: Int = 4,
     /** Long enough to hand over an SOS. After this the place may go to the next phone. */
     val sosVisitMs: Long = 5 * SECOND,
+    /** A new connection may turn out to be the helper who is coming, so for this long it can say who it is. */
+    val helloMs: Long = 5 * SECOND,
     val shortVisitMs: Long = 10 * SECOND,
     val longVisitMs: Long = 60 * SECOND,
     /** With more phones than this heard in half a minute, ordinary phones signal less often. */

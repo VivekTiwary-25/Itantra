@@ -143,8 +143,11 @@ sealed interface SignedInner {
     fun encode(): ByteArray
 }
 
-/** Marks a message as part of a live session. Only [LiveSignal.SAY] carries words. It is sealed with the rest. */
-class LiveTag(val id: ByteArray, val signal: LiveSignal) {
+/**
+ * Marks a message as part of a live session. Only [LiveSignal.SAY] carries words. It is sealed with the rest.
+ * [phone] is the name the sender's phone has in the air right now, so that the partner can connect to it directly.
+ */
+class LiveTag(val id: ByteArray, val signal: LiveSignal, val phone: ByteArray? = null) {
     companion object { const val ID_BYTES = 8 }
 }
 
@@ -183,6 +186,7 @@ class PrivateMessageV1(
             live?.let {
                 put(13, it.id)
                 put(14, it.signal.wire)
+                it.phone?.let { phone -> put(15, phone) }
             }
         },
     )
@@ -194,14 +198,15 @@ class PrivateMessageV1(
         fun decode(bytes: ByteArray, config: ProtocolConfig): PrivateMessageV1 {
             val map = CborCodec.decode(
                 bytes,
-                CborLimits(maxInputBytes = config.privateTextMaxBytes + 512, maxDepth = 1, maxContainerItems = 14),
+                CborLimits(maxInputBytes = config.privateTextMaxBytes + 512, maxDepth = 1, maxContainerItems = 15),
             ).asMap()
             val isLive = map.has(13)
-            if (isLive) map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) else map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+            if (isLive) map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15) else map.requireOnlyKeys(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
             map.uint(1, 1L..1L)
             val live = if (!isLive) null else LiveTag(
                 map.bytes(13, LiveTag.ID_BYTES),
                 LiveSignal.fromWire(map.uint(14)) ?: throw MalformedInputException("unknown live signal"),
+                if (map.has(15)) map.bytes(15, LinkFrame.SHORT_ID_BYTES) else null,
             )
             val signalOnly = live != null && live.signal != LiveSignal.SAY
             return PrivateMessageV1(

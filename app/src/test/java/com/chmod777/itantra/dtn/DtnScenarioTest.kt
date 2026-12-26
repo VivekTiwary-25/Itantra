@@ -6,13 +6,18 @@ import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.live.LiveSignal
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.AckStatus
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.protocol.BundleAckFrame
+import com.chmod777.itantra.protocol.BundleFrame
+import com.chmod777.itantra.protocol.InventoryEndFrame
+import com.chmod777.itantra.protocol.InventoryFrame
 import com.chmod777.itantra.protocol.LiveTag
 import com.chmod777.itantra.protocol.Priority
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.TombstoneV1
 import com.chmod777.itantra.protocol.WantEntry
+import com.chmod777.itantra.protocol.WantFrame
 import com.chmod777.itantra.protocol.WantMode
 import com.chmod777.itantra.rules.Carry
 import com.chmod777.itantra.session.FrameSink
@@ -121,6 +126,60 @@ class DtnScenarioTest {
         meet(vivek, rahul, rounds = 1)
         assertEquals(DeliveryState.DELIVERED, vivek.outgoingState(out.bundleId))
         assertNotNull(vivek.store.receipt(out.bundleId))
+    }
+
+    @Test
+    fun readingGoesOnWhileALargeMessageIsBeingSent() = runBlocking<Unit> {
+        val (vivek, relay, rahul) = trustedPair()
+        vivek.node.createMessage(rahul.identity.nodeId, "for them", "en")
+        relay.trust(rahul)
+        relay.node.createMessage(rahul.identity.nodeId, "for us", "en")
+        val sent = mutableListOf<ProtocolFrame>()
+        val radio = kotlinx.coroutines.sync.Mutex()
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val encounter = DtnEncounter(vivek.node, FrameSink { radio.lock(); if (it is BundleFrame) slow.await(); sent += it; radio.unlock() }, relay.sessionKey, config, clock, MetricsSink.NONE)
+        val serving = launch(Dispatchers.Unconfined) { encounter.serve() }
+        encounter.handle(WantFrame(1, vivek.node.inventory().map { WantEntry(it.bundleId, it.ciphertextHash, WantMode.RELAY) }))
+        assertTrue("the radio is busy", radio.isLocked)
+        // One connection reads its frames one after the other, and more than 64 that wait end it.
+        val read = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+            repeat(65) {
+                encounter.handle(InventoryFrame(it.toLong(), 0, relay.node.inventory()))
+                encounter.handle(InventoryEndFrame(it.toLong(), 1))
+            }
+        }
+        assertNotNull("reading stood still", read)
+        slow.complete(Unit)
+        assertTrue("the answers follow", sent.any { it is WantFrame })
+        serving.cancel()
+    }
+
+    @Test
+    fun listsAreCountedWhateverTheirPagesAreCalled() = runBlocking<Unit> {
+        val a = Peer("a")
+        fun flood(send: suspend (DtnEncounter, Long) -> Boolean) = runBlocking {
+            val encounter = DtnEncounter(a.node, FrameSink { }, "peer", config, clock, MetricsSink.NONE)
+            (1L..1_000L).firstOrNull { !send(encounter, it) }
+        }
+        assertNotNull("numbered from 1", flood { e, round -> e.handle(InventoryFrame(round, 1, emptyList())) && e.handle(InventoryEndFrame(round, 1)) })
+        assertNotNull("without any page", flood { e, round -> e.handle(InventoryEndFrame(round, 0)) })
+        assertNotNull("never finished", flood { e, round -> e.handle(InventoryFrame(round, 1, emptyList())) })
+    }
+
+    @Test
+    fun aLiveSignalSaysWhereItsPhoneIsInTheAir() = runBlocking<Unit> {
+        val (vivek, relay, rahul) = trustedPair()
+        val events = mutableListOf<DtnEvent>()
+        val watching = launch(Dispatchers.Unconfined) { rahul.node.events.collect { events += it } }
+        val id = ByteArray(LiveTag.ID_BYTES) { 7 }
+        vivek.node.sendLiveSignal(rahul.identity.nodeId, LiveTag(id, LiveSignal.INVITE, ByteArray(8) { 0x2a }), 60_000)
+        assertTrue("the phones in between cannot read it", vivek.node.storedBundles().none { "2a".repeat(8) in it.immutableBytes.toHex() })
+        meet(vivek, relay)
+        meet(relay, rahul)
+        vivek.node.sendLiveSignal(rahul.identity.nodeId, LiveTag(id, LiveSignal.HERE), 60_000)
+        meet(vivek, rahul)
+        assertEquals(listOf("2a".repeat(8), null), events.filterIsInstance<DtnEvent.LiveSignalled>().map { it.phoneHex })
+        watching.cancel()
     }
 
     @Test

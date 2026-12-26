@@ -31,7 +31,7 @@ sealed interface DtnEvent {
     /** This phone is the authenticated end recipient. The only path that may trigger TTS. */
     data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact, val liveIdHex: String? = null, val directPeer: String? = null) : DtnEvent
     /** Joining, leaving, or "still here". [directPeer] is the connection it came over, when it came from the writer's own phone. */
-    data class LiveSignalled(val from: TrustedContact, val liveIdHex: String, val signal: LiveSignal, val directPeer: String?) : DtnEvent
+    data class LiveSignalled(val from: TrustedContact, val liveIdHex: String, val signal: LiveSignal, val directPeer: String?, val phoneHex: String? = null) : DtnEvent
     data class OutgoingStateChanged(val message: OutgoingMessage) : DtnEvent
     data class BundleStored(val bundleKeyShort: String, val origin: BundleOrigin, val tokens: Int, val hopCount: Int) : DtnEvent
     data class BundleRemoved(val bundleKeyShort: String, val reason: String) : DtnEvent
@@ -281,9 +281,12 @@ class DtnNode(
             WantMode.RELAY -> {
                 val give = router.tokensToGive(stored)
                 if (give < 1) return null
-                store.putBundle(
-                    stored.copy(pendingSplit = PendingSplit(give, budget.peerSessionKey, clock.elapsedMs(), clock.bootCount())),
-                )
+                try {
+                    store.putBundle(stored.copy(pendingSplit = PendingSplit(give, budget.peerSessionKey, clock.elapsedMs(), clock.bootCount())))
+                } catch (_: RuntimeException) {
+                    // A phone with no space at all. The message stays here, and the connection goes on: it may carry an SOS.
+                    return null
+                }
                 BundleFrame(WantMode.RELAY, stored.immutableBytes, RelayState(give, stored.hopCount, ageMs))
             }
         }
@@ -381,7 +384,7 @@ class DtnNode(
                 is OpenedPayload.Message -> {
                     val live = opened.message.live
                     if (live == null || live.signal == LiveSignal.SAY) acceptMessage(opened, bundle, directPeer)
-                    else emit(DtnEvent.LiveSignalled(opened.from, live.id.toHex(), live.signal, directPeer))
+                    else emit(DtnEvent.LiveSignalled(opened.from, live.id.toHex(), live.signal, directPeer, live.phone?.toHex()))
                 }
                 is OpenedPayload.Receipt -> acceptReceipt(opened)
             }

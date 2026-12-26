@@ -65,7 +65,8 @@ data class ProtocolConfig(
     val minInventoryRoundIntervalMs: Long = 5_000,
     /** The same while the user is in a live session, where every second counts. */
     val liveRoundIntervalMs: Long = 1_000,
-    val maxInboundRoundsPerMinute: Int = 70,
+    /** Twice what an honest phone sends: lists that were held up can arrive together. */
+    val maxInboundRoundsPerMinute: Int = 120,
     /** Anti-entropy: each live session re-runs inventory at least this often, so refused or missed transfers retry. */
     val periodicInventoryRoundMs: Long = 30_000,
 

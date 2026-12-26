@@ -34,7 +34,9 @@ class DtnEncounter(
     private val peerPages = LinkedHashMap<Long, MutableList<BundleSummary>>()
     /** What the peer still waits for, oldest first. Asking again changes nothing. */
     private val asked = LinkedHashMap<String, WantEntry>()
-    private val somethingAsked = Channel<Unit>(Channel.CONFLATED)
+    /** Answers to the peer. They leave before the next message, and reading goes on meanwhile. */
+    private val answers = Channel<ProtocolFrame>(MAX_ANSWERS)
+    private val somethingToSend = Channel<Unit>(Channel.CONFLATED)
     private val inboundRounds = SlidingWindowLimiter(60_000, config.maxInboundRoundsPerMinute)
     private var lastRoundStartMs = Long.MIN_VALUE / 2
     private var malformed = 0
@@ -56,7 +58,7 @@ class DtnEncounter(
     suspend fun handle(frame: ProtocolFrame): Boolean {
         when (frame) {
             is InventoryFrame -> {
-                if (frame.pageIndex == 0 && !inboundRounds.tryAcquire("inv", clock.elapsedMs())) return strike("inventory rate")
+                if (!mayList(frame.roundId)) return strike("inventory rate")
                 // Keep at most two in-flight rounds' pages.
                 while (peerPages.size >= 2 && !peerPages.containsKey(frame.roundId)) peerPages.remove(peerPages.keys.first())
                 val pages = peerPages.getOrPut(frame.roundId) { ArrayList() }
@@ -64,10 +66,11 @@ class DtnEncounter(
                 pages += frame.summaries
             }
             is InventoryEndFrame -> {
+                if (!mayList(frame.roundId)) return strike("inventory rate")
                 val summaries = peerPages.remove(frame.roundId) ?: emptyList()
                 val plan = node.planEncounter(summaries, budget)
-                plan.tombstones.forEach { sink.sendFrame(TombstoneFrame(it.encode())) }
-                if (plan.wants.isNotEmpty()) sink.sendFrame(WantFrame(frame.roundId, plan.wants))
+                plan.tombstones.forEach { answer(TombstoneFrame(it.encode())) }
+                if (plan.wants.isNotEmpty()) answer(WantFrame(frame.roundId, plan.wants))
                 metrics.record(
                     "dtn_inventory_rx",
                     mapOf("round" to frame.roundId, "summaries" to summaries.size, "wants" to plan.wants.size, "tombstones_tx" to plan.tombstones.size),
@@ -80,12 +83,12 @@ class DtnEncounter(
                         asked.putIfAbsent(want.bundleId.toHex() + want.ciphertextHash.toHex(), want)
                     }
                 }
-                somethingAsked.trySend(Unit)
+                somethingToSend.trySend(Unit)
             }
             is BundleFrame -> {
                 val result = node.ingest(frame, budget)
-                sink.sendFrame(result.ack)
-                result.tombstones.forEach { sink.sendFrame(TombstoneFrame(it.encode())) }
+                answer(result.ack)
+                result.tombstones.forEach { answer(TombstoneFrame(it.encode())) }
                 metrics.record("dtn_bundle_rx", mapOf("mode" to frame.mode.name, "bytes" to frame.immutableBytes.size, "ack" to result.ack.status.name))
             }
             is BundleAckFrame -> node.onAck(frame, budget)
@@ -98,19 +101,31 @@ class DtnEncounter(
         return true
     }
 
+    /** Every list counts once, whatever its pages are called and also when it has none. */
+    private fun mayList(roundId: Long) = peerPages.containsKey(roundId) || inboundRounds.tryAcquire("inv", clock.elapsedMs())
+
+    private suspend fun answer(frame: ProtocolFrame) {
+        answers.send(frame)
+        somethingToSend.trySend(Unit)
+    }
+
     /**
-     * Hands over what the peer asked for, one message at a time, until cancelled. Runs beside [handle], because
+     * Sends the answers and hands over what the peer asked for, one message at a time, until cancelled. Runs beside [handle], because
      * a full round takes more than a minute over Bluetooth, and an SOS that arrives or leaves meanwhile must not wait.
      */
     suspend fun serve(): Nothing {
         while (true) {
             while (serveOne()) Unit
-            somethingAsked.receive()
+            somethingToSend.receive()
         }
     }
 
-    /** False when nothing is left to hand over. */
+    /** False when nothing is left to send. */
     suspend fun serveOne(): Boolean {
+        answers.tryReceive().getOrNull()?.let {
+            sink.sendFrame(it)
+            return true
+        }
         val want = synchronized(asked) { asked.entries.firstOrNull()?.also { asked.remove(it.key) }?.value } ?: return false
         val bundle = node.serveWant(want, budget) ?: return true
         val started = clock.monotonicNs()
@@ -128,6 +143,8 @@ class DtnEncounter(
     }
 
     companion object {
+        /** More than this waits only when the peer takes nothing, and then reading its frames waits too. */
+        private const val MAX_ANSWERS = 256
         private val random = SecureRandom()
     }
 }

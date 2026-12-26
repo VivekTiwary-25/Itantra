@@ -128,6 +128,7 @@ class NetworkingCore(
             link.close()
             return@launch
         }
+        link.greeted()
         metrics.record("noise_done", linkFields + ("handshake_ns" to secure.handshakeDurationNs))
         runSession(secure)
     }

@@ -62,6 +62,10 @@ abstract class BleGattLinkCore(
     final override var sourceKey: String
         get() = device ?: peerName
         internal set(value) { device = value }
+    /** True until the handshake is done. */
+    @Volatile internal var greeting = true
+        private set
+    final override fun greeted() { greeting = false }
     @Volatile internal var onReplaces: (BleGattLinkCore) -> Boolean = { true }
     final override fun replaces(older: PeerLink): Boolean = (older as? BleGattLinkCore)?.let(onReplaces) ?: true
 

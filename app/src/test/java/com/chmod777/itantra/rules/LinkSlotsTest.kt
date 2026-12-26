@@ -39,6 +39,17 @@ class LinkSlotsTest {
     }
 
     @Test
+    fun `a phone that is still saying hello is not cut off, but only for five seconds`() {
+        fun hello(openMs: Long) = LinkSlot("h", sos = false, keep = false, openForMs = openMs, greeting = true)
+        val rest = List(5) { accepted(it) }
+        assertEquals("it may be the helper who comes back", Decision.Wait, slots.forSos(rest + hello(300)))
+        assertEquals(emptyList<String>(), slots.toDrop(rest + hello(300), sosNearby = true, othersWaiting = true, sosWaiting = true))
+        assertEquals("another one makes way instead", listOf("m1"), slots.toDrop(rest.take(4) + ordinary(1, 200) + hello(300), sosNearby = true, othersWaiting = false, sosWaiting = true))
+        assertEquals("a silent phone does not hold a place", Decision.OpenAfterDropping("h"), slots.forSos(rest + hello(5_000)))
+        assertEquals("once it is known it counts like the others", Decision.OpenAfterDropping("h"), slots.forSos(rest + hello(300).copy(greeting = false)))
+    }
+
+    @Test
     fun `a full phone lets the next SOS in once it has the ones that are connected`() {
         val full = List(6) { asked(it, 6_000L + it) }
         assertEquals(listOf("s5"), slots.toDrop(full, sosNearby = true, othersWaiting = false, sosWaiting = true))

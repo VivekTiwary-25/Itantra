@@ -249,7 +249,7 @@ class BleLinkManager(
     /** A connection that is being ended is not counted, so it cannot be ended twice for two new ones. */
     private fun openSlots(now: Long): List<LinkSlot> = links.filterValues { it !in ending }.map { (id, link) ->
         val sosPeer = observations[id]?.hit?.payload?.sosActive == true
-        LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = now - link.readyAtNs / 1_000_000)
+        LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = now - link.readyAtNs / 1_000_000, greeting = link.greeting)
     } + connecting.filter { !links.containsKey(it) }.map { LinkSlot(it, sos = it in sosLinks, keep = true, openForMs = 0) }
 
     private fun drop(id: String, why: String) {

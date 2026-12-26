@@ -67,13 +67,15 @@ internal object LiveSession {
     private var pressed = false
     private var talk: Talk? = null
     private var partnerSession: String? = null
+    /** What the partner's phone last called itself in the air. */
+    private var partnerPhone: String? = null
 
     fun init(context: Context) {
         app = context.applicationContext
         mutableHold.value = prefs().getBoolean(HOLD, true)
         main.launch {
             NetworkingRuntime.dtn.events.filterIsInstance<DtnEvent.LiveSignalled>().collect {
-                met(it.from.nodeId.toHex(), it.directPeer)
+                met(it.from.nodeId.toHex(), it.directPeer, it.phoneHex)
                 perform(call.onSignal(it.from.nodeId.toHex(), it.liveIdHex, it.signal, now()))
             }
         }
@@ -125,9 +127,10 @@ internal object LiveSession {
         return (call.state as? LiveState.Open)?.let { it.person == person && it.id == liveId } == true
     }
 
-    private fun met(person: String, directPeer: String?) {
-        if (directPeer == null || (call.state as? LiveState.With)?.person?.let { it != person } == true) return
-        partnerSession = directPeer
+    private fun met(person: String, directPeer: String?, phoneHex: String? = null) {
+        if ((call.state as? LiveState.With)?.person?.let { it != person } == true) return
+        directPeer?.let { partnerSession = it }
+        phoneHex?.let { partnerPhone = it }
     }
 
     // ------------------------------------------------------------------ carrying it out
@@ -136,7 +139,7 @@ internal object LiveSession {
         sends.forEach { send ->
             val lifetime = if (send.signal == LiveSignal.INVITE) config.liveInviteMs else if (send.signal == LiveSignal.HERE) config.liveSilentMs else config.liveEndMs
             sending.launch {
-                runCatching { NetworkingRuntime.dtn.sendLiveSignal(bytes(send.person), LiveTag(bytes(send.id), send.signal), lifetime) }
+                runCatching { NetworkingRuntime.dtn.sendLiveSignal(bytes(send.person), LiveTag(bytes(send.id), send.signal, NetworkingRuntime.phoneInTheAir()), lifetime) }
                     .onFailure { NetworkingRuntime.metrics.record("live_send_failed", mapOf("signal" to send.signal.name, "cause" to it.message)) }
             }
         }
@@ -154,9 +157,11 @@ internal object LiveSession {
         }
         if (state !is LiveState.With) {
             partnerSession = null
+            partnerPhone = null
             pressed = false
         }
-        NetworkingRuntime.setLivePartner(if (state is LiveState.Open || state is LiveState.Calling) partnerSession else null, state is LiveState.Open)
+        val together = state is LiveState.Open || state is LiveState.Calling
+        NetworkingRuntime.setLivePartner(partnerSession.takeIf { together }, partnerPhone.takeIf { together }, state is LiveState.Open)
         Awake.hold("live", state is LiveState.With)
         updateMicrophone()
         if (state !is LiveState.Idle && ticking?.isActive != true) ticking = main.launch {

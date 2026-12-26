@@ -211,7 +211,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
     override fun allBundles(): List<StoredBundle> = queryBundles(null, null)
 
     override fun putBundle(bundle: StoredBundle) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "bundles", null,
             ContentValues().apply {
                 put("storage_key", bundle.storageKey)
@@ -239,7 +239,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 }
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) }
     }
 
     override fun deleteBundle(storageKey: String) {
@@ -285,7 +285,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         }
 
     override fun putSeen(record: SeenRecord) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "seen", null,
             ContentValues().apply {
                 put("storage_key", record.storageKey)
@@ -295,7 +295,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("retain_until", record.retainUntilWallMs)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) }
     }
 
     override fun purgeSeen(nowWallMs: Long): Int = db.delete("seen", "retain_until<?", arrayOf(nowWallMs.toString()))
@@ -310,7 +310,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         }
 
     override fun putTombstone(record: TombstoneRecord) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "tombstones", null,
             ContentValues().apply {
                 put("bundle_id", record.bundleId.toHex())
@@ -318,7 +318,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("expires_at", record.expiresAtWallMs)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) }
     }
 
     override fun purgeTombstones(nowWallMs: Long): Int = db.delete("tombstones", "expires_at<?", arrayOf(nowWallMs.toString()))
@@ -333,7 +333,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
     }
 
     override fun putOutgoing(message: OutgoingMessage) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "outgoing", null,
             ContentValues().apply {
                 put("bundle_id", message.bundleId.toHex())
@@ -347,7 +347,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("updated_wall", message.updatedWallMs)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) }
     }
 
     private fun outgoing(c: Cursor) = OutgoingMessage(
@@ -372,7 +372,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
     }
 
     override fun putDelivered(message: DeliveredMessage) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "delivered", null,
             ContentValues().apply {
                 put("inner_message_id", message.innerMessageId.toHex())
@@ -384,7 +384,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("received_wall", message.receivedWallMs)
             },
             SQLiteDatabase.CONFLICT_IGNORE,
-        )
+        ) }
     }
 
     private fun delivered(c: Cursor) = DeliveredMessage(
@@ -400,7 +400,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
     // ------------------------------------------------------------ receipts
 
     override fun putReceipt(record: ReceiptRecord) {
-        db.insertWithOnConflict(
+        makingRoom { db.insertWithOnConflict(
             "receipts", null,
             ContentValues().apply {
                 put("ack_of_bundle_id", record.ackOfBundleId.toHex())
@@ -409,7 +409,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("verified_wall", record.verifiedWallMs)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ) }
     }
 
     override fun receipt(ackOfBundleId: ByteArray): ReceiptRecord? =

@@ -1,7 +1,10 @@
 package com.chmod777.itantra.rules
 
-/** One open connection. [sos] means it serves someone's SOS, [keep] that it may never be dropped. */
-data class LinkSlot(val id: String, val sos: Boolean, val keep: Boolean, val openForMs: Long)
+/**
+ * One open connection. [sos] means it serves someone's SOS, [keep] that it may never be dropped.
+ * [greeting]: the handshake is still running, so nobody knows yet who it is.
+ */
+data class LinkSlot(val id: String, val sos: Boolean, val keep: Boolean, val openForMs: Long, val greeting: Boolean = false)
 
 /** Who gets one of the few Bluetooth connections. SOS always finds a place. */
 class LinkSlots(private val config: PlanConfig) {
@@ -15,11 +18,13 @@ class LinkSlots(private val config: PlanConfig) {
     private fun ordinaryPlaces(sosNearby: Boolean) =
         config.maxLinks - if (sosNearby) config.linksForSosNearby else config.linksKeptFree
 
+    private fun mayGo(slot: LinkSlot) = !slot.keep && !(slot.greeting && slot.openForMs < config.helloMs)
+
     fun forSos(open: List<LinkSlot>): Decision {
         if (open.size < config.maxLinks) return Decision.Open
-        val ordinary = open.filter { !it.sos && !it.keep }.maxByOrNull { it.openForMs }
+        val ordinary = open.filter { !it.sos && mayGo(it) }.maxByOrNull { it.openForMs }
         // A phone that has been asked keeps the request on its screen, so its connection can go.
-        val asked = open.filter { it.sos && !it.keep && it.openForMs >= config.sosVisitMs }.maxByOrNull { it.openForMs }
+        val asked = open.filter { it.sos && mayGo(it) && it.openForMs >= config.sosVisitMs }.maxByOrNull { it.openForMs }
         return (ordinary ?: asked)?.let { Decision.OpenAfterDropping(it.id) } ?: Decision.Wait
     }
 
@@ -35,7 +40,7 @@ class LinkSlots(private val config: PlanConfig) {
      */
     fun toDrop(open: List<LinkSlot>, sosNearby: Boolean, othersWaiting: Boolean, sosWaiting: Boolean = false): List<String> {
         if (sosWaiting && open.size >= config.maxLinks) (forSos(open) as? Decision.OpenAfterDropping)?.let { return listOf(it.id) }
-        val ordinary = open.filter { !it.sos && !it.keep }.sortedByDescending { it.openForMs }
+        val ordinary = open.filter { !it.sos && mayGo(it) }.sortedByDescending { it.openForMs }
         val tooMany = (open.count { !it.sos } - ordinaryPlaces(sosNearby)).coerceAtLeast(0)
         val over = ordinary.filter { it.openForMs >= config.shortVisitMs }.take(tooMany)
         if (over.isNotEmpty() || !othersWaiting) return over.map { it.id }

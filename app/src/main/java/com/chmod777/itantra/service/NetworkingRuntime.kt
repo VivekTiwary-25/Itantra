@@ -22,6 +22,7 @@ import com.chmod777.itantra.dtn.DtnNode
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
 import com.chmod777.itantra.identity.KeyManager
 import com.chmod777.itantra.identity.LocalIdentity
+import com.chmod777.itantra.live.LivePartner
 import com.chmod777.itantra.metrics.BenchmarkRunner
 import com.chmod777.itantra.metrics.JsonlMetricsRecorder
 import com.chmod777.itantra.metrics.ProbeService
@@ -370,24 +371,31 @@ object NetworkingRuntime {
         }
     }
 
-    /** The connection to the person in the live session stays open, and is made again when it breaks. */
-    fun setLivePartner(sessionKey: String?, talking: Boolean) {
+    /** This phone's name in the air as it is now, or null with the radio off. */
+    fun phoneInTheAir(): ByteArray? = mutableSession.value?.ble?.shortId
+
+    /**
+     * The connection to the person in the live session stays open, and is made again when it breaks.
+     * [announced] is the name their phone gave itself, for as long as there is no connection to it.
+     * Only a connection that has shown to be theirs is protected.
+     */
+    fun setLivePartner(sessionKey: String?, announced: String?, talking: Boolean) {
         live = talking
         val core = mutableSession.value?.core
-        val phone = if (sessionKey == null) null else core?.session(sessionKey)?.peerShortIdHex ?: livePhone
         core?.inLiveSession = talking
-        if (phone == livePhone) return
-        livePhone = phone
+        val next = LivePartner.next(livePartner, sessionKey != null, sessionKey?.let { core?.session(it) }?.peerShortIdHex, announced)
+        if (next == livePartner) return
+        livePartner = next
         applyNeeds()
     }
 
     @Volatile private var live = false
-    @Volatile private var livePhone: String? = null
+    @Volatile private var livePartner = LivePartner()
     @Volatile private var sosNeeds = emptySet<String>() to emptySet<String>()
 
     private fun applyNeeds() {
         val (connectTo, keep) = sosNeeds
-        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value + setOfNotNull(livePhone), keep + setOfNotNull(livePhone))
+        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value + setOfNotNull(livePartner.connectTo), keep + setOfNotNull(livePartner.keep))
     }
 
     private fun deviceLabel(): String = "${Build.MODEL.replace(' ', '_')}-${Primitives.randomBytes(2).toHex()}"

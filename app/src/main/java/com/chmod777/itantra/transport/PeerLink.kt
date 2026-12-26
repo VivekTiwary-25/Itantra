@@ -54,6 +54,9 @@ interface PeerLink {
      */
     fun replaces(older: PeerLink): Boolean = true
 
+    /** The handshake is done: it is known who is on the other side. */
+    fun greeted() = Unit
+
     enum class State { IDLE, CONNECTING, READY, CLOSING, CLOSED, FAILED }
 }
 
