@@ -67,7 +67,7 @@ internal object CaptureSession {
         speechOrNull = SpeechEngine(app)
     }
 
-    private fun missingModel() = when (SpeechSetup.state.value) {
+    internal fun missingModel() = when (SpeechSetup.state.value) {
         SpeechFiles.State.Waiting, is SpeechFiles.State.Copying -> CaptureError.MODEL_NOT_READY
         else -> CaptureError.MODEL_MISSING
     }

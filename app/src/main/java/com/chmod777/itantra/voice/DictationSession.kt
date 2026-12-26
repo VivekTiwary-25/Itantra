@@ -38,7 +38,7 @@ internal object DictationSession : Ears.Owner {
         begin(autoSend, before)
         active = true
         if (!CaptureSession.speech.canTranscribe(language)) {
-            error = CaptureError.MODEL_MISSING
+            error = CaptureSession.missingModel()
             return
         }
         // Said first, so that a live session lets go of the microphone.

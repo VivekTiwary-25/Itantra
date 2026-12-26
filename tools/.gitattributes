@@ -1,3 +1,5 @@
 # Keep copied experiment scripts/vendor bytes identical to source manifests.
 *.py -text
 vendor/** -text
+# Bash on Windows and on phones stops at a carriage return.
+*.sh text eol=lf

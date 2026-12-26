@@ -18,6 +18,7 @@ import com.chmod777.itantra.rules.TextLanguage
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.service.Awake
 import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.ui.app.CaptureError
 import com.chmod777.itantra.ui.app.CaptureSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -184,7 +185,9 @@ internal object LiveSession {
             return
         }
         if (!CaptureSession.speech.canTranscribe(language)) {
-            mutableProblem.value = "Speech recognition for this language isn't installed on this phone. You can listen, but not talk."
+            mutableProblem.value =
+                if (CaptureSession.missingModel() == CaptureError.MODEL_NOT_READY) "Speech is still being prepared after the installation. You can listen, but not talk yet."
+                else "Speech recognition for this language isn't installed on this phone. You can listen, but not talk."
             return
         }
         val next = Talk(open.person, open.id, language)
