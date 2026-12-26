@@ -1,6 +1,5 @@
 # name | what for | copyright line | licence file
 IndicConformer-600M | Speech to text in nine Indian languages | Copyright (c) AI4Bharat | mit
-Whisper tiny.en | Speech to text in English | Copyright (c) 2022 OpenAI | mit
 Parakeet TDT 110M | Speech to text in English | By NVIDIA (huggingface.co/nvidia). Changed: converted to ONNX, weights stored in 8 bits, by the sherpa-onnx authors | cc-by-4.0
 Silero VAD | Notices when somebody speaks | Copyright (c) 2020-present Silero Team | mit
 sherpa-onnx | Runs the speech models | Copyright (c) the k2-fsa / sherpa-onnx authors | apache-2.0

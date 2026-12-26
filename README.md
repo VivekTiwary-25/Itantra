@@ -43,7 +43,7 @@ English + 9 Indic languages: Hindi, Gujarati, Marathi, Kannada, Malayalam, Tamil
 | | Model | Runs on |
 |---|---|---|
 | Speech → text, Indic | AI4Bharat IndicConformer 600M: one shared INT8 encoder (652 MB), RNN-T decoding, CTC for Kannada | phone, via sherpa-onnx |
-| Speech → text, English | Whisper tiny.en (INT8) | phone, via sherpa-onnx |
+| Speech → text, English | Parakeet TDT 110M (INT8) | phone, via sherpa-onnx |
 | Text → speech, all ten | Indic Tiny TTS, 19 MB per language (converted to ONNX) | phone, via sherpa-onnx |
 
 Numbers, times, amounts, phone numbers and Latin words are spoken in the language of the message.
@@ -95,7 +95,7 @@ measured on a phone yet. Tables, methods and raw logs: [`docs/sih-metrics/RESULT
 ## Third-party models and licenses
 
 Everything others made is listed in the app under Settings, Licences, with the full texts
-([`app/src/main/assets/licences`](app/src/main/assets/licences)): AI4Bharat IndicConformer (MIT), OpenAI Whisper (MIT),
+([`app/src/main/assets/licences`](app/src/main/assets/licences)): AI4Bharat IndicConformer (MIT), NVIDIA Parakeet (CC-BY-4.0),
 Indic Tiny TTS voices by Sulabh Katiyar (CC BY 4.0), sherpa-onnx (Apache 2.0), Google Tink (Apache 2.0) and more.
 Vendored code is listed in [`tools/THIRD_PARTY.md`](tools/THIRD_PARTY.md).
 

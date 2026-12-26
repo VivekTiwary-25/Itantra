@@ -3,7 +3,7 @@
 ## Speech to text
 
 The app recognises nine Indian languages with AI4Bharat's IndicConformer-600M (INT8) through
-sherpa-onnx. English uses Whisper tiny.en from the APK assets.
+sherpa-onnx. English uses Parakeet TDT 110M (part `parakeet-en`).
 
 | Languages | Decoder | Why |
 |---|---|---|
@@ -55,12 +55,12 @@ They are not in git. Collect them once, then name the folder when building:
 
 ```
 python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files> \
-    --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx and the two Whisper files>
+    --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx>
 gradlew.bat assembleDebug -PspeechFiles=<folder>
 ```
 
 `speechFiles=<folder>` can also stand in `~/.gradle/gradle.properties`. Without it the app builds and
-runs, but shows "Speech recognition for this language isn't installed on this phone" for Indian languages.
+runs, but shows "Speech recognition for this language isn't installed on this phone".
 
 ## Rules
 

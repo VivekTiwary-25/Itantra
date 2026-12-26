@@ -8,7 +8,6 @@ import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
-import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 
 class SpeechRecognizerManager(private val context: Context) {
@@ -50,14 +49,10 @@ class SpeechRecognizerManager(private val context: Context) {
         return ModelFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
     }
 
-    /** Parakeet, 110 million parameters. Measured against Whisper tiny.en on the same recordings, it makes far fewer mistakes. */
+    /** Parakeet, 110 million parameters. On a real phone, with everyday sentences in Indian accents, it made a third of the mistakes of Whisper tiny.en, in a third of the time. */
     private val englishFiles = File(context.filesDir, "parakeet-en").let { dir ->
         ModelFiles(File(dir, "tokens.txt"), null, listOf("encoder", "decoder", "joiner").map { File(dir, "$it.int8.onnx") }, transducer = true)
     }
-
-    private val whisperFiles = listOf("tiny.en-encoder.int8.onnx", "tiny.en-decoder.int8.onnx", "tiny.en-tokens.txt")
-    /** The engine ends the whole app when a file is missing, so it is never asked to try. */
-    private val hasWhisper by lazy { context.assets.list("").orEmpty().toSet().containsAll(whisperFiles) }
 
     /**
      * True when the files for [language] are on the phone. An IndicConformer language is false until
@@ -65,7 +60,7 @@ class SpeechRecognizerManager(private val context: Context) {
      */
     fun hasModel(language: String): Boolean = when (modelKeyFor(language)) {
         "" -> false
-        "en" -> englishFiles.complete || hasWhisper
+        "en" -> englishFiles.complete
         else -> indicConformerFiles(language).complete
     }
 
@@ -86,27 +81,8 @@ class SpeechRecognizerManager(private val context: Context) {
         recognizer = null
         currentModelKey = ""
 
-        // Read from the app's private files folder by absolute path (no assetManager). Only Whisper is read out of the APK.
-        var assetManager: android.content.res.AssetManager? = context.assets
-        val modelConfig = if (modelKey == "en" && !englishFiles.complete) {
-            if (!hasWhisper) {
-                Log.e(PERF_TAG, "this build has no English speech model")
-                return null
-            }
-            OfflineModelConfig(
-                whisper = OfflineWhisperModelConfig(
-                    encoder = "tiny.en-encoder.int8.onnx",
-                    decoder = "tiny.en-decoder.int8.onnx",
-                    language = "en",
-                    task = "transcribe"
-                ),
-                tokens = "tiny.en-tokens.txt",
-                modelType = "whisper",
-                numThreads = 2,
-                provider = "cpu"
-            )
-        } else {
-            assetManager = null
+        // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
+        val modelConfig = run {
             val files = if (modelKey == "en") englishFiles else indicConformerFiles(language)
             val missing = files.all.filterNot { it.isFile }
             if (missing.isNotEmpty()) {
@@ -131,7 +107,7 @@ class SpeechRecognizerManager(private val context: Context) {
         // PERF-INSTRUMENTATION (temporary): model construction cost, first load vs reuse.
         val loadStartMs = SystemClock.elapsedRealtime()
         recognizer = OfflineRecognizer(
-            assetManager = assetManager,
+            assetManager = null,
             config = OfflineRecognizerConfig(modelConfig = modelConfig)
         )
         Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")

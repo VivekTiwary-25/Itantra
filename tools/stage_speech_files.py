@@ -5,7 +5,7 @@
 Each part is copied to <out>/speech-files/<name>/ and listed in <out>/speech-files/files.txt as
 "size sha256 path". The app unpacks exactly that list on its first start and checks every file.
 What comes with --direct is copied to <out>/<name>/ and is read straight out of the app: the voices
-(hi/model.onnx, hi/tokens.txt, ..., vocos.onnx), and in "." silero_vad.onnx and the two Whisper files.
+(hi/model.onnx, hi/tokens.txt, ..., vocos.onnx), and in "." silero_vad.onnx.
 Then build with  -PspeechFiles=<out>
 """
 import argparse, hashlib, pathlib, shutil, sys
