@@ -96,6 +96,12 @@ class TtsHelper(private val context: Context) {
     /** Counts every request to stop, so that one that comes while a voice is still loading is not missed. */
     @Volatile private var stops = 0
 
+    /** True only while a voice can really be heard, not while it is being prepared. */
+    @Volatile var audible = false
+        private set
+    @Volatile var lastAudibleMs = -1_000_000L
+        private set
+
     /** Ends whatever is being spoken, or about to be, within a few milliseconds. Never blocks. */
     fun stopSpeaking() { stops++ }
 
@@ -275,6 +281,7 @@ class TtsHelper(private val context: Context) {
         currentAudioTrack = audioTrack
         try {
             Log.d(TAG, "playback start samples=${samples.size} rate=$sampleRate")
+            audible = true
             audioTrack.play()
             var written = 0
             while (written < samples.size && !stopped()) {
@@ -286,6 +293,8 @@ class TtsHelper(private val context: Context) {
             Log.d(TAG, "playback end stopped=${stopped()}")
         } finally {
             stopCurrentAudioTrack()
+            lastAudibleMs = SystemClock.elapsedRealtime()
+            audible = false
         }
     }
 
