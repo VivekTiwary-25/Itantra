@@ -48,6 +48,17 @@ class SosAlertRulesTest {
     }
 
     @Test
+    fun `the alarm and the short tone share one loud sound a minute`() {
+        assertEquals(SosSound.ALARM, sos(0, mode = FIRST_RESPONDER))
+        rules.onSeen()
+        assertEquals(SosSound.SILENT, sos(5, mode = FIRST_RESPONDER, helping = true))
+        assertEquals(SosSound.SHORT_TONE, sos(60, mode = FIRST_RESPONDER, helping = true))
+        assertEquals("the other way round it waits", SosSound.SILENT, sos(70, mode = FIRST_RESPONDER))
+        assertEquals(SosSound.SILENT, rules.tick(119_000))
+        assertEquals(SosSound.ALARM, rules.tick(120_000))
+    }
+
+    @Test
     fun `fifty people are one alarm, and seeing it stops it`() {
         assertEquals(listOf(0, 60), rings(1_000, arrivals = (0 until 50).toSet(), seenAt = setOf(70)))
     }
