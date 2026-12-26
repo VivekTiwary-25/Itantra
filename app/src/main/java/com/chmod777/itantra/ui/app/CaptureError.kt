@@ -41,6 +41,8 @@ internal enum class CaptureError(val message: String, val action: String?) {
      */
     MODEL_MISSING("Speech recognition for this language isn't installed on this phone. You can still type your message.", null),
 
+    MIC_LOST("The microphone stopped. Another app may be using it.", null),
+
     /** The engine itself failed. Different from hearing nothing, because the fix is different. */
     TRANSCRIBE_FAILED("Could not turn that into text.", "TRY AGAIN"),
 }

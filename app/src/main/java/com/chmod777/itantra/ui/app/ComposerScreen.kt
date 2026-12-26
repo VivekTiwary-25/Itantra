@@ -2,6 +2,7 @@ package com.chmod777.itantra.ui.app
 
 import com.chmod777.itantra.rules.RadioStatus
 import android.view.HapticFeedbackConstants
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,8 +63,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -75,7 +81,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.chmod777.itantra.network.RecipientOption
+import com.chmod777.itantra.voice.DictationSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -95,6 +104,8 @@ import kotlinx.coroutines.launch
 internal fun ComposerScreen(
     draft: String,
     onDraftChange: (String) -> Unit,
+    /** Opens the microphone, or says why it can not. */
+    onDictate: () -> Unit,
     recipients: List<RecipientOption>,
     selectedRecipientHex: String?,
     onSelectRecipient: (String) -> Unit,
@@ -121,7 +132,10 @@ internal fun ComposerScreen(
     val accent = Ink.gold
     // A contact removed since it was chosen should read as "none chosen", not as a stale name.
     val recipient = recipients.firstOrNull { it.nodeIdHex == selectedRecipientHex }
-    val canSend = draft.isNotBlank() && !isSending && !playing
+    // Send was tapped while the last words were still being turned into text.
+    var sendWhenDone by remember { mutableStateOf(false) }
+    val listening = DictationSession.listening
+    val canSend = (draft.isNotBlank() || listening) && !isSending && !playing && !sendWhenDone
 
     // The cursor lives here and the text lives in the caller, so the two are kept in step both
     // ways. When the caller replaces the draft (a transcription lands) the cursor goes to the
@@ -152,9 +166,63 @@ internal fun ComposerScreen(
         // Opened from Write with nothing in it: the keyboard is the next thing the person wants.
         if (draft.isBlank()) {
             delay(280)
+            if (DictationSession.active) return@LaunchedEffect
             focus.requestFocus()
             keyboard?.show()
         }
+    }
+
+    val focusManager = LocalFocusManager.current
+    val send: () -> Unit = {
+        if (recipient == null) {
+            pickerOpen = true
+        } else {
+            sentLabel = "Sent to ${recipient.name}"
+            onSend()
+        }
+        Unit
+    }
+
+    // What was dictated so far, until the user changes it.
+    LaunchedEffect(DictationSession.changes) {
+        if (DictationSession.active && DictationSession.text != draft) onDraftChange(DictationSession.text)
+    }
+    var sendsIn by remember { mutableStateOf<Int?>(null) }
+    val interrupted = pickerOpen || confirmDiscard || isSending || playing || sendWhenDone
+    LaunchedEffect(DictationSession.changes, recipient?.nodeIdHex, interrupted) {
+        if (!interrupted) DictationSession.receiverChosen()
+        while (true) {
+            val left = if (interrupted) null else DictationSession.sendsInMs(recipient != null)
+            sendsIn = left?.let { ((it + 999) / 1_000).toInt() }
+            if (left == null) break
+            if (left == 0L) {
+                DictationSession.touch()
+                send()
+                break
+            }
+            delay(100)
+        }
+    }
+    LaunchedEffect(sendWhenDone, DictationSession.working) {
+        if (!sendWhenDone) return@LaunchedEffect
+        // The microphone hands over its last piece just after it closes.
+        delay(60)
+        if (DictationSession.working > 0) return@LaunchedEffect
+        sendWhenDone = false
+        if (DictationSession.active) onDraftChange(DictationSession.text)
+        if (DictationSession.active && DictationSession.text.isBlank()) {
+            DictationSession.error = CaptureError.NOTHING_HEARD
+            return@LaunchedEffect
+        }
+        send()
+    }
+    LaunchedEffect(playing) { if (playing) DictationSession.clear() }
+    // Out of sight nothing listens and nothing goes out by itself.
+    val lifecycle = (LocalContext.current.findActivity() as? ComponentActivity)?.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP && DictationSession.active) DictationSession.touch() }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
     }
 
     Box(modifier.fillMaxSize().background(Ink.night)) {
@@ -198,15 +266,18 @@ internal fun ComposerScreen(
                     value = field,
                     onValueChange = {
                         field = it
-                        if (it.text != draft) onDraftChange(it.text)
+                        if (it.text != draft) {
+                            DictationSession.edited(it.text)
+                            onDraftChange(it.text)
+                        }
                     },
                     textStyle = TextStyle(color = Ink.text, fontSize = 24.sp, lineHeight = 34.sp),
                     cursorBrush = SolidColor(accent),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) DictationSession.touch() },
                     decorationBox = { inner ->
                         if (field.text.isEmpty()) {
-                            Text("Write your message…", color = Ink.quiet, fontSize = 24.sp, lineHeight = 34.sp)
+                            Text(if (listening) "Say your message…" else "Write your message…", color = Ink.quiet, fontSize = 24.sp, lineHeight = 34.sp)
                         }
                         inner()
                     }
@@ -228,20 +299,36 @@ internal fun ComposerScreen(
                 )
             }
 
+            DictationSession.error?.let { problem ->
+                CaptureErrorStrip(problem, onAction = { DictationSession.error = null }, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 8.dp))
+            }
+            DictationLine(
+                sendsIn = sendsIn,
+                to = recipient?.name,
+                onDictate = {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                    if (listening) DictationSession.touch() else onDictate()
+                },
+                onKeep = DictationSession::touch,
+                modifier = Modifier.padding(horizontal = 20.dp).padding(top = 8.dp)
+            )
+
             val sendColor by animateColorAsState(accent, tween(220), label = "send color")
             PrimaryPill(
-                label = "Send",
+                label = if (sendWhenDone) "One moment…" else "Send",
                 icon = Icons.AutoMirrored.Rounded.Send,
                 color = sendColor,
                 contentColor = Ink.onGold,
                 enabled = canSend,
                 onClick = {
                     keyboard?.hide()
-                    if (recipient == null) {
-                        pickerOpen = true
+                    if (listening || DictationSession.working > 0) {
+                        DictationSession.touch()
+                        DictationSession.stop()
+                        sendWhenDone = true
                     } else {
-                        sentLabel = "Sent to ${recipient.name}"
-                        onSend()
+                        send()
                     }
                 },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
@@ -279,6 +366,33 @@ internal fun ComposerScreen(
                 TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing", color = Ink.text) }
             }
         )
+    }
+}
+
+/** What the microphone is doing, and when the message goes out by itself. */
+@Composable
+private fun DictationLine(sendsIn: Int?, to: String?, onDictate: () -> Unit, onKeep: () -> Unit, modifier: Modifier = Modifier) {
+    val listening = DictationSession.listening
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(48.dp).clip(RoundedCornerShape(50)).background(if (listening) Ink.gold else Ink.surfaceRaised).clickable(onClick = onDictate),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Mic, contentDescription = if (listening) "Stop listening" else "Dictate", tint = if (listening) Ink.onGold else Ink.gold, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(
+            when {
+                sendsIn != null -> "Sending to ${to.orEmpty()} in $sendsIn"
+                DictationSession.speaking -> "Listening…"
+                DictationSession.working > 0 -> "Writing down what you said…"
+                listening -> "Listening. Touch the text to change it."
+                else -> "Dictate"
+            },
+            color = if (sendsIn != null || listening) Ink.gold else Ink.muted, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }
+        )
+        if (sendsIn != null) TextButton(onClick = onKeep) { Text("WAIT", color = Ink.text, fontWeight = FontWeight.SemiBold) }
     }
 }
 

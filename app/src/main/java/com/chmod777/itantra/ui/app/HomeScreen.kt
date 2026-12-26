@@ -99,6 +99,11 @@ internal fun HomeScreen(
     /** Strangers who asked to message this phone. */
     requestCount: Int = 0,
     onOpenRequests: () -> Unit = {},
+    /** "Live with …", or null. */
+    liveLine: String? = null,
+    onOpenLive: () -> Unit = {},
+    /** Alarms are wanted, and Android's total silence would swallow them. */
+    totalSilence: Boolean = false,
     /** Long-press on the wordmark. Null in a release build, where there is nothing to open. */
     onDeveloper: (() -> Unit)? = null,
     /** Why the last take produced nothing, or null. */
@@ -205,6 +210,14 @@ internal fun HomeScreen(
 
         if (incomingSosCount > 0) {
             IncomingSosStrip(count = incomingSosCount, onClick = onOpenIncomingSos)
+            Spacer(Modifier.height(14.dp))
+        }
+        if (liveLine != null) {
+            LiveStrip(liveLine, onOpenLive)
+            Spacer(Modifier.height(14.dp))
+        }
+        if (totalSilence) {
+            WarningStrip("This phone is in total silence. No alarm can ring now, not even for an SOS or a priority person.")
             Spacer(Modifier.height(14.dp))
         }
         if (requestCount > 0) {

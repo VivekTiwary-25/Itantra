@@ -55,6 +55,8 @@ import com.chmod777.itantra.sos.OutgoingSosState
 import com.chmod777.itantra.sos.SosManager
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.toMessageDeliveryState
+import com.chmod777.itantra.voice.DictationSession
+import com.chmod777.itantra.voice.LiveSession
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.BluetoothRfcommTransport
 import com.chmod777.itantra.transport.PairedBluetoothDevice
@@ -227,6 +229,7 @@ internal class AppState(
     /** Called from the permission result so a refusal is visible rather than silent. */
     internal fun onMicPermissionResult(granted: Boolean) {
         captureError = if (granted) null else CaptureError.MIC_BLOCKED
+        LiveSession.updateMicrophone()
     }
 
     private fun discardRecording() = CaptureSession.discardRecording()
@@ -251,6 +254,14 @@ internal class AppState(
         draftLanguageCode = transcript.languageCode
         sendError = null
         recipients = ItantraNetwork.recipients()
+        DictationSession.spoken(transcript.text, AlertCenter.settings.autoSend)
+    }
+
+    /** Listens until the user touches the text, sends it or leaves. */
+    fun dictate() {
+        if (!requestCapture()) return
+        draftLanguageCode = selectedLanguageCode
+        DictationSession.start(context, selectedLanguageCode, AlertCenter.settings.autoSend, before = draft)
     }
 
     fun takePendingTranscript(): Transcript? = CaptureSession.takePending()
@@ -259,6 +270,7 @@ internal class AppState(
 
     /** Opens an empty draft; refreshes the trusted contacts the picker offers. */
     fun beginTypedMessage() {
+        DictationSession.clear()
         draft = ""
         draftLanguageCode = selectedLanguageCode
         sendError = null
@@ -266,6 +278,7 @@ internal class AppState(
     }
 
     fun discardDraft() {
+        DictationSession.clear()
         draft = ""
         sendError = null
     }
@@ -423,6 +436,7 @@ internal class AppState(
     }
 
     fun removeContact(contact: TrustedContact) {
+        AlertCenter.onPersonGone(contact.nodeId.toHex())
         runCatching { NetworkingRuntime.database.remove(contact.nodeId) }
         // A message addressed to someone who has just been removed must not keep their slot.
         if (selectedRecipientHex == contact.nodeId.toHex()) selectedRecipientHex = null
@@ -442,6 +456,21 @@ internal class AppState(
         if (message.direction == MessageDirection.RECEIVED && !message.isRead) {
             messages[index] = message.copy(isRead = true)
         }
+    }
+
+    // ---- live session ------------------------------------------------------------------
+
+    /** False when the microphone was refused just now. Then the user reads why, and nobody is called. */
+    fun callLive(personHex: String): Boolean {
+        if (!requestCapture()) return false
+        LiveSession.start(personHex, selectedLanguageCode)
+        return true
+    }
+
+    /** Joining works without a microphone too: then they only listen. */
+    fun joinLive() {
+        requestCapture()
+        LiveSession.join(selectedLanguageCode)
     }
 
     // ---- radio -----------------------------------------------------------------------

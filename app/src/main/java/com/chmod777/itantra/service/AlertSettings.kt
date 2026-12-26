@@ -1,13 +1,14 @@
 package com.chmod777.itantra.service
 
 import android.content.Context
+import com.chmod777.itantra.rules.AutoSend
 import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.DayWindow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** What the user chose about sounds. Kept beside the contacts, because it is about this phone only. */
+/** What the user chose about sounds and about sending by itself. Kept beside the contacts, because it is about this phone only. */
 class AlertSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("alert_settings", Context.MODE_PRIVATE)
     private val mutableQuiet = MutableStateFlow(window(prefs.getString(QUIET, null)))
@@ -17,6 +18,11 @@ class AlertSettings(context: Context) {
         prefs.edit().putString(QUIET, text(window)).apply()
         mutableQuiet.value = window
     }
+
+    /** When a dictated message goes out by itself. */
+    var autoSend: AutoSend
+        get() = AutoSend.entries.firstOrNull { it.name == prefs.getString(AUTO_SEND, null) } ?: AutoSend.AFTER_5
+        set(value) = prefs.edit().putString(AUTO_SEND, value.name).apply()
 
     fun forContact(nodeIdHex: String): ContactAlertSettings {
         val parts = prefs.getString(CONTACT + nodeIdHex, null)?.split('|') ?: return ContactAlertSettings()
@@ -40,6 +46,7 @@ class AlertSettings(context: Context) {
 
     private companion object {
         const val QUIET = "quiet_hours"
+        const val AUTO_SEND = "auto_send"
         const val CONTACT = "contact:"
     }
 }

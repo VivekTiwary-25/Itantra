@@ -46,6 +46,7 @@ internal fun MessageDetailScreen(
     onPttReply: () -> Unit,
     onHandsFreeReply: () -> Unit,
     onTypeReply: () -> Unit,
+    onCall: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val now = rememberNow()
@@ -61,7 +62,13 @@ internal fun MessageDetailScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        TopBar(title = title, onBack = onBack, titleAccessory = { ModeTag(message.mode) })
+        TopBar(title = title, onBack = onBack, titleAccessory = {
+            ModeTag(message.mode)
+            if (message.peerNodeIdHex != null) {
+                Spacer(Modifier.weight(1f))
+                CallButton(onCall)
+            }
+        })
         Column(
             Modifier
                 .weight(1f)

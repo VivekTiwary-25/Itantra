@@ -15,8 +15,17 @@ import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.session.SessionFaultInjection
+import com.chmod777.itantra.live.LiveState
+import com.chmod777.itantra.rules.ContactAlertSettings
+import com.chmod777.itantra.rules.ContactSound
+import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.voice.Ears
+import com.chmod777.itantra.voice.LiveSession
+import com.chmod777.itantra.voice.PhoneMicrophone
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -128,6 +137,19 @@ class ValidationReceiver : BroadcastReceiver() {
             "person_undo" -> NetworkingRuntime.people.undoAdded()
             "person_block" -> NetworkingRuntime.blockContact(NetworkingRuntime.database.all().first { it.localName == intent.getStringExtra("name") }.nodeId.toHex())
             "person_unblock" -> NetworkingRuntime.database.blocked().forEach { NetworkingRuntime.unblock(it.id) }
+            "live_call" -> onMain { LiveSession.start(idOf(intent.getStringExtra("name")!!), intent.getStringExtra("lang") ?: "en") }
+            "live_join" -> onMain { LiveSession.join(intent.getStringExtra("lang") ?: "en") }
+            "live_leave" -> onMain { LiveSession.leave() }
+            "live_hold" -> onMain { LiveSession.setHoldToTalk(intent.getBooleanExtra("on", true)) }
+            "live_say" -> onMain { LiveSession.say(intent.getStringExtra("text")!!, intent.getStringExtra("lang") ?: "en") }
+            // The microphone hears this recording from now on, in the pace of a real one.
+            "hear_file" -> Ears.newSource = intent.getStringExtra("path")?.let { path -> { RecordingAsMicrophone(File(path)) } } ?: ::PhoneMicrophone
+            "sound_for" -> AlertCenter.settings.setForContact(
+                idOf(intent.getStringExtra("name")!!),
+                ContactAlertSettings(ContactSound.valueOf(intent.getStringExtra("sound") ?: "CHIME"), null, intent.getBooleanExtra("serious", false)),
+            )
+            "say_words" -> write(context, "queued", mapOf("ok" to ItantraNetwork.queueTrustedMessage(idOf(intent.getStringExtra("to")!!), intent.getStringExtra("text")!!, intent.getStringExtra("lang") ?: "en").isSuccess))
+            "test_ring" -> AlertCenter.testRing()
             "rename" -> NetworkingRuntime.renameSelf(intent.getStringExtra("name")!!)
             "sos_cancel" -> {
                 NetworkingRuntime.sos.cancelSos()
@@ -136,6 +158,9 @@ class ValidationReceiver : BroadcastReceiver() {
             else -> write(context, "unknown_cmd", mapOf("cmd" to cmd))
         }
     }
+
+    private suspend fun onMain(work: () -> Unit) = withContext(Dispatchers.Main) { work() }
+    private fun idOf(name: String) = NetworkingRuntime.database.all().first { it.localName == name }.nodeId.toHex()
 
     /** Subscribes to DTN events so deliveries and state changes are timestamped on this phone's clock. */
     private fun arm(context: Context) {
@@ -237,6 +262,12 @@ class ValidationReceiver : BroadcastReceiver() {
                 "nearby" to NetworkingRuntime.people.nearby.value.joinToString(";") { "${it.name}:${it.asked}" },
                 "scan" to NetworkingRuntime.people.scanState.value,
                 "real_apps" to NetworkingRuntime.people.realAppSessions.value.size,
+                "live" to LiveSession.state.value.let { "${it::class.simpleName}" + if (it is LiveState.Open) ":reachable=${it.reachable}" else "" },
+                "live_ended" to LiveSession.ended.value?.why,
+                "live_mic" to LiveSession.speaking.value,
+                "live_problem" to LiveSession.problem.value,
+                "last_text" to NetworkingRuntime.dtn.deliveredMessages().firstOrNull()?.text?.take(80),
+                "unread" to NetworkingRuntime.dtn.deliveredMessages().count { it.innerMessageId.toHex() !in AlertCenter.read.ids.value },
                 "sos_out" to NetworkingRuntime.sos.outgoing.value?.let { "${it.help}:asked=${it.askedCount}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}:declined=${it.declinedCount}" },
                 "sos_in" to NetworkingRuntime.sos.incomingOffers.value.joinToString(";") { "${it.phase}:${it.help}:${it.trust}:sas=${it.shortAuthString}:chat=${it.chat.size}" },
             ),

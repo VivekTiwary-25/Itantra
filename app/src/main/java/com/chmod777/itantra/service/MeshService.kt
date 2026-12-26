@@ -15,6 +15,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.chmod777.itantra.MainActivity
 import com.chmod777.itantra.R
+import com.chmod777.itantra.live.LiveState
+import com.chmod777.itantra.voice.LiveSession
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.RadioPlan
 import com.chmod777.itantra.rules.RadioStatus
@@ -22,6 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -49,11 +55,16 @@ class MeshService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_TURN_OFF) NetworkingRuntime.setWanted(false) else NetworkingRuntime.refreshRadio(startService = false)
+        when (intent?.action) {
+            ACTION_TURN_OFF -> NetworkingRuntime.setWanted(false)
+            ACTION_LEAVE_LIVE -> LiveSession.leave()
+            else -> NetworkingRuntime.refreshRadio(startService = false)
+        }
         if (!watching) scope.launch {
             watching = true
-            NetworkingRuntime.radioStatus.collect { status ->
-                if (RadioPlan.serviceNeeded(status)) notificationManager().notify(NOTIFICATION_ID, notification(status)) else finish()
+            val talking = LiveSession.state.map { it::class }.distinctUntilChanged()
+            combine(NetworkingRuntime.radioStatus, talking) { status, _ -> status }.collect { status ->
+                if (RadioPlan.serviceNeeded(status)) startInForeground(status) else finish()
             }
         }
         if (!RadioPlan.serviceNeeded(NetworkingRuntime.radioStatus.value)) finish()
@@ -79,18 +90,40 @@ class MeshService : Service() {
         )
         // The channel of older versions.
         notificationManager().deleteNotificationChannel("emergency_mode")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification(status), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification(status))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return startForeground(NOTIFICATION_ID, notification(status))
+        val ordinary = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (partner() != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android allows this only while the app is on the screen, where every session starts, and with the
+            // microphone permission. Without it the session goes on, and the microphone works on the screen only.
+            val allowed = runCatching { startForeground(NOTIFICATION_ID, notification(status), ordinary or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
+            if (allowed.isSuccess) return
+            NetworkingRuntime.metrics.record("live_microphone_refused", mapOf("cause" to allowed.exceptionOrNull()?.javaClass?.simpleName))
         }
+        startForeground(NOTIFICATION_ID, notification(status), ordinary)
     }
+
+    /** The person this phone is calling or talking with. */
+    private fun partner() = (LiveSession.state.value as? LiveState.With)?.takeIf { it !is LiveState.Invited }?.person
 
     private fun notificationManager() = getSystemService(NotificationManager::class.java)
 
     private fun notification(status: RadioStatus): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val off = PendingIntent.getService(this, 1, Intent(this, MeshService::class.java).setAction(ACTION_TURN_OFF), PendingIntent.FLAG_IMMUTABLE)
+        partner()?.let { person ->
+            val name = NetworkingRuntime.database.all().firstOrNull { it.nodeId.toHex() == person }?.localName ?: "someone"
+            val back = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java).putExtra(AlertCenter.EXTRA_OPEN, AlertCenter.OPEN_LIVE).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+            val leave = PendingIntent.getService(this, 3, Intent(this, MeshService::class.java).setAction(ACTION_LEAVE_LIVE), PendingIntent.FLAG_IMMUTABLE)
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_itantra)
+                .setContentTitle(if (LiveSession.state.value is LiveState.Open) "Live with $name" else "Calling $name")
+                .setContentText("Your microphone may be on. Tap to go back.")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(back)
+                .addAction(0, "Leave", leave)
+                .build()
+        }
         val waiting = status == RadioStatus.WAITING_FOR_BLUETOOTH
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_itantra)
@@ -105,6 +138,7 @@ class MeshService : Service() {
 
     companion object {
         private const val ACTION_TURN_OFF = "com.chmod777.itantra.action.TURN_OFF"
+        private const val ACTION_LEAVE_LIVE = "com.chmod777.itantra.action.LEAVE_LIVE"
         private const val CHANNEL_ID = "itantra_on"
         private const val NOTIFICATION_ID = 7001
 

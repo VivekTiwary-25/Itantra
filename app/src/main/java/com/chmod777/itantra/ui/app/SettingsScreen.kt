@@ -78,6 +78,7 @@ internal fun SettingsScreen(
     onRenameContact: (TrustedContact, String) -> Unit,
     onRemoveContact: (TrustedContact) -> Unit,
     onBlockContact: (TrustedContact) -> Unit,
+    onCall: (TrustedContact) -> Unit,
     blockedCount: Int,
     onBlocked: () -> Unit,
     onBack: () -> Unit,
@@ -148,6 +149,10 @@ internal fun SettingsScreen(
             QuietHours()
 
             Spacer(Modifier.height(22.dp))
+            SectionLabel("Send what I say by itself")
+            AutoSendChoice()
+
+            Spacer(Modifier.height(22.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Contacts", color = Ink.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
@@ -169,6 +174,7 @@ internal fun SettingsScreen(
                 contacts.forEach { contact ->
                     ContactRow(
                         contact = contact,
+                        onCall = { onCall(contact) },
                         onRename = { renaming = contact },
                         onRemove = { removing = contact },
                         onBlock = { blocking = contact },
@@ -286,7 +292,7 @@ internal fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: () -> Unit, onBlock: () -> Unit, onSound: () -> Unit) {
+private fun ContactRow(contact: TrustedContact, onCall: () -> Unit, onRename: () -> Unit, onRemove: () -> Unit, onBlock: () -> Unit, onSound: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -298,6 +304,7 @@ private fun ContactRow(contact: TrustedContact, onRename: () -> Unit, onRemove: 
             val verified = contact.trustMethod == TrustMethod.QR_VERIFIED
             Text(verifiedWord(verified), color = if (verified) Ink.gold else Ink.quiet, fontSize = 13.sp)
         }
+        CallButton(onCall)
         Box {
             Icon(
                 Icons.Rounded.MoreVert,

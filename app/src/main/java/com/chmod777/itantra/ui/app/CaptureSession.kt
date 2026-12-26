@@ -11,6 +11,7 @@ import com.chmod777.itantra.PcmRecorder
 import com.chmod777.itantra.WAV_HEADER_SIZE
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.voice.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,15 +73,27 @@ internal object CaptureSession {
     @Volatile var dictatingSinceMs: Long? = null
         private set
 
+    /** The button for one take is being held. */
+    var busy = false
+        private set
+
     fun startRecording() {
-        dictatingSinceMs = SystemClock.elapsedRealtime()
-        AlertCenter.onDictationChanged()
+        busy = true
+        LiveSession.updateMicrophone()
+        microphoneOpen(true)
         recorder.start()
     }
 
     fun stopRecording() {
         recorder.stop()
-        dictatingSinceMs = null
+        microphoneOpen(false)
+        busy = false
+        LiveSession.updateMicrophone()
+    }
+
+    fun microphoneOpen(open: Boolean) {
+        if (open == (dictatingSinceMs != null)) return
+        dictatingSinceMs = if (open) SystemClock.elapsedRealtime() else null
         AlertCenter.onDictationChanged()
     }
 

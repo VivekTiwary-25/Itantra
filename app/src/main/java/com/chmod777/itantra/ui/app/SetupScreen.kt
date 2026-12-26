@@ -52,6 +52,19 @@ import com.chmod777.itantra.transport.BluetoothPermissions
 /** Whether everything the app cannot work without has been allowed. */
 internal fun setupComplete(context: Context) = BluetoothPermissions.areGranted(context) && notificationsAllowed(context) && runsWithScreenOff(context)
 
+/** Since Android 14 the user can take it away. */
+internal fun canCoverTheScreen(context: Context) =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+/** What the makers that stop apps by themselves want to have changed. The app cannot read or do any of it. */
+private fun makerSteps(): String? = when (Build.MANUFACTURER.lowercase()) {
+    "realme", "oppo", "oneplus" -> "Battery, App battery management, iTantra: allow auto-launch, foreground and background activity. In the app's settings allow pop-ups while it runs in the background."
+    "vivo", "iqoo" -> "Switch Autostart on. Under Battery allow background power use. Open the recent apps and lock iTantra there."
+    "xiaomi", "redmi", "poco" -> "Switch Background autostart on. Set the app's battery saver to No restrictions. Open the recent apps and lock iTantra there."
+    "samsung" -> "Set the app's battery use to Unrestricted, and keep iTantra out of the sleeping apps."
+    else -> null
+}
+
 private fun notificationsAllowed(context: Context) = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 private fun runsWithScreenOff(context: Context) = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
 private fun has(context: Context, permission: String) = ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -97,6 +110,13 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
             Item("Microphone", "To turn your voice into text. Nothing is recorded unless you ask.", remember(checks) { has(context, Manifest.permission.RECORD_AUDIO) }) {
                 asker.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Item("Ring over a locked screen", "For people you let ring like an alarm.", remember(checks) { canCoverTheScreen(context) }) {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.fromParts("package", context.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { openAppSettings(context) }
+                }
+            }
             val autostart = remember { autostartPage(context) }
             if (autostart != null) {
                 Item("Start by itself", "This phone's maker has a list of apps that may start by themselves. Switch iTantra on in it.", done = null) {
@@ -106,6 +126,11 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
             if (remember(checks) { SoundPlayer.totalSilence(context) }) {
                 WarningStrip("This phone is in total silence. Android blocks even alarms now, so an SOS alarm cannot ring.", Modifier.padding(vertical = 8.dp))
             }
+            makerSteps()?.let { steps ->
+                Text("On this phone also", color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                Text(steps, color = Ink.muted, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            }
+            TestRingRow()
         }
         PrimaryPill("Done", onClick = onDone, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
     }

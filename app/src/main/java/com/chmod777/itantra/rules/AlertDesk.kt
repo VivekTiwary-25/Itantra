@@ -97,6 +97,9 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
 
     fun isRingingFor(person: String) = person in priority
 
+    /** The "Test ring" button: the same ring as the real one, until [onPersonSeen]. */
+    fun testRing(person: String, nowMs: Long) { priority[person] = PriorityRing(config, nowMs) }
+
     // ------------------------------------------------------------------ the one loudspeaker
 
     private fun offer(sound: Sound) {

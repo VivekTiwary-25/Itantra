@@ -114,6 +114,33 @@ class DictationTest {
     }
 
     @Test
+    fun `touching the text does not throw away the last words`() {
+        val d = spoken()
+        d.onPieceStarted()
+        d.onTouched()
+        d.onPieceHeard("quickly", emptyList(), 9_000)
+        assertEquals("come home quickly", d.text)
+        assertNull(d.sendsInMs(true, 60_000))
+    }
+
+    @Test
+    fun `whoever is chosen late still gets the whole countdown`() {
+        val d = spoken()
+        assertNull(d.sendsInMs(false, 60_000))
+        d.onReceiverChosen(60_000)
+        assertEquals(5_000L, d.sendsInMs(true, 60_000))
+        assertNull("nothing was said yet", Dictation(AutoSend.AFTER_5).apply { onReceiverChosen(0) }.sendsInMs(true, 60_000))
+    }
+
+    @Test
+    fun `dictation goes on after the text that was there`() {
+        val d = Dictation(AutoSend.OFF, "Hello.")
+        d.onPieceStarted()
+        d.onPieceHeard("come home", emptyList(), 1_000)
+        assertEquals("Hello. come home", d.text)
+    }
+
+    @Test
     fun `unsure words stay marked at the right place`() {
         val d = spoken()
         d.onPieceStarted()

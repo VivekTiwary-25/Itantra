@@ -57,12 +57,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         NetworkingRuntime.appOpen = false
+        AlertCenter.showInvitation()
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
         NetworkingRuntime.appOpen = true
+        AlertCenter.showInvitation()
         // A permission or a switch may have changed while the app was in the background.
         ItantraNetwork.refresh()
     }

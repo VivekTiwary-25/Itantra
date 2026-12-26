@@ -27,6 +27,12 @@ import com.chmod777.itantra.rules.Tone
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.SosEvent
 import com.chmod777.itantra.identity.TrustMethod
+import com.chmod777.itantra.live.LiveState
+import com.chmod777.itantra.rules.ContactAlertSettings
+import com.chmod777.itantra.rules.ContactSound
+import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.rules.SeriousWords
+import com.chmod777.itantra.voice.LiveSession
 import com.chmod777.itantra.ui.app.CaptureSession
 import com.chmod777.itantra.ui.app.verifiedWord
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
@@ -58,6 +65,9 @@ object AlertCenter {
     private var speaking: Job? = null
 
     private val texts = HashMap<String, Pair<String, String>>()
+    private val serious = HashMap<String, SeriousWords>()
+    @Volatile private var sounding = false
+    @Volatile private var lastSoundMs = -1_000_000L
     private var sosCardWanted = false
     private var again = 0
 
@@ -89,12 +99,17 @@ object AlertCenter {
         settings = AlertSettings(app)
         read = ReadMarks(app)
         CaptureSession.attach(app)
+        Awake.init(app)
+        LiveSession.init(app)
         createChannels()
         val sos = NetworkingRuntime.sos
         main.launch { sos.events.collect(::onSosEvent) }
         main.launch { NetworkingRuntime.people.requests.map { it.size }.distinctUntilChanged().collect(::showRequests) }
         main.launch { sos.incomingOffers.collect(::showSosCard) }
-        main.launch { NetworkingRuntime.dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect { onMessage(it.message, it.from.localName) } }
+        main.launch { NetworkingRuntime.dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect(::onMessage) }
+        main.launch { LiveSession.state.collect(::onLive) }
+        // Asking more people, and noticing that a helper is gone, are timers too.
+        main.launch { combine(sos.outgoing, sos.incomingOffers) { mine, _ -> mine != null || sos.helpingSomeone }.distinctUntilChanged().collect { Awake.hold("sos", it) } }
     }
 
     // ------------------------------------------------------------------ SOS
@@ -196,18 +211,137 @@ object AlertCenter {
 
     // ------------------------------------------------------------------ messages
 
-    private fun onMessage(message: DeliveredMessage, name: String) {
+    private fun onMessage(event: DtnEvent.MessageDelivered) {
+        val message = event.message
+        val name = event.from.localName
         val person = message.senderNodeId.toHex()
         val id = message.innerMessageId.toHex()
         texts[id] = message.text to message.language
-        val clock = Calendar.getInstance()
-        val alert = desk.onMessage(
-            person, id, settings.forContact(person), soundsSerious = false, settings.quietHours.value,
-            clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE), SystemClock.elapsedRealtime(),
-        )
+        if (event.liveIdHex != null && LiveSession.onSaid(person, event.liveIdHex, event.directPeer)) {
+            // Both said yes to hearing each other. No card, no limit, no quiet hours.
+            desk.say(person, id, SystemClock.elapsedRealtime())
+            read.mark(listOf(id))
+            step()
+            return
+        }
+        val wanted = settings.forContact(person)
+        val alert = alertFor(person, id, wanted, soundsSerious = wanted.ringIfSerious && soundsSerious(message))
         NetworkingRuntime.metrics.record("message_alert", mapOf("alert" to alert.name))
         if (onScreen == OnScreen.Person(person)) desk.onPersonSeen(person, keepSpeaking = alert == MessageAlert.READ_ALOUD) else showPersonCard(person, name)
+        if (alert == MessageAlert.PRIORITY_RING && desk.isRingingFor(person)) showPriorityCard(person, name)
         step()
+    }
+
+    private fun alertFor(person: String, id: String, wanted: ContactAlertSettings, soundsSerious: Boolean): MessageAlert {
+        val clock = Calendar.getInstance()
+        return desk.onMessage(
+            person, id, wanted, soundsSerious, settings.quietHours.value,
+            clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE), SystemClock.elapsedRealtime(),
+        )
+    }
+
+    /** Looked at on this phone only, and only for people the user switched it on for. */
+    private fun soundsSerious(message: DeliveredMessage): Boolean {
+        // English and Indian words in Latin letters turn up in messages of every language.
+        val words = serious.getOrPut(message.language) {
+            SeriousWords.of(*listOf(message.language, "en").distinct().mapNotNull { language ->
+                runCatching { app.assets.open("serious/$language.txt").bufferedReader().use { it.readText() } }.getOrNull()
+            }.toTypedArray())
+        }
+        return words.isSerious(message.text)
+    }
+
+    // ------------------------------------------------------------------ priority people
+
+    /** Covers the whole screen, also a locked one, while it rings. */
+    private fun showPriorityCard(person: String, name: String) {
+        val ring = Intent(app, PriorityActivity::class.java).setData(Uri.parse("itantra:$person")).putExtra(PriorityActivity.NAME, name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val full = PendingIntent.getActivity(app, 0, ring, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        notifications().notify(
+            PRIORITY_TAG + person, PRIORITY_ID,
+            card(PRIORITY_CHANNEL, full)
+                .setContentTitle(if (person == TEST_PERSON) "Test ring" else "$name wrote to you")
+                .setContentText("Rings like an alarm until you look.")
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setFullScreenIntent(full, true)
+                .setDeleteIntent(action(ACTION_PRIORITY_SEEN, person))
+                .addAction(0, "I have seen it", action(ACTION_PRIORITY_SEEN, person))
+                .build(),
+        )
+    }
+
+    /** Null once nobody has to look any more. */
+    fun isRingingFor(person: String) = desk.isRingingFor(person)
+
+    /** The same ring, the same card and the same volume as the real one. */
+    fun testRing() {
+        main.launch {
+            Awake.hold("test", true)
+            delay(PlanConfig.DEFAULT.testRingAfterMs)
+            desk.testRing(TEST_PERSON, SystemClock.elapsedRealtime())
+            showPriorityCard(TEST_PERSON, "")
+            step()
+            Awake.hold("test", false)
+            delay(PlanConfig.DEFAULT.testRingForMs)
+            onPersonSeen(TEST_PERSON)
+        }
+    }
+
+    /** Whether anything on this phone is meant to ring like an alarm. */
+    fun wantsAlarms() = NetworkingRuntime.receiving.value == SosReceiving.FIRST_RESPONDER ||
+        NetworkingRuntime.database.all().any { person -> settings.forContact(person.nodeId.toHex()).let { it.ringIfSerious || it.priorityHours != null } }
+
+    // ------------------------------------------------------------------ live session
+
+    private var invited: String? = null
+
+    private fun onLive(state: LiveState) {
+        val inviting = state as? LiveState.Invited
+        if (inviting?.person == invited) return
+        invited = inviting?.person
+        if (inviting != null) {
+            // What reads aloud has nothing to read here. Everything else sounds as the user chose for this person.
+            val wanted = settings.forContact(inviting.person).let { if (it.sound == ContactSound.READ_ALOUD) it.copy(sound = ContactSound.CHIME) else it }
+            alertFor(inviting.person, "live:" + inviting.id, wanted, soundsSerious = false)
+            step()
+        } else (state as? LiveState.Open)?.let { onPersonSeen(it.person) }
+        showInvitation()
+    }
+
+    /** Inside the app the invitation is on the screen already. */
+    fun showInvitation() {
+        val person = invited
+        if (person == null || NetworkingRuntime.appOpen) return notifications().cancel(INVITE_ID)
+        notifications().notify(
+            INVITE_ID,
+            card(LIVE_CHANNEL, open(OPEN_LIVE))
+                .setContentTitle("${nameOf(person)} wants to talk live")
+                .setContentText("Your microphone stays off until you join.")
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setDeleteIntent(action(ACTION_NOT_NOW))
+                .addAction(0, "Not now", action(ACTION_NOT_NOW))
+                .addAction(0, "Join", open(OPEN_LIVE_JOIN))
+                .build(),
+        )
+    }
+
+    internal fun onLiveMissed(person: String) {
+        notifications().notify(
+            MISSED + person, INVITE_ID,
+            card(MESSAGE_CHANNEL, open(OPEN_LOGS)).setContentTitle("${nameOf(person)} wanted to talk live").setAutoCancel(true).build(),
+        )
+    }
+
+    private fun nameOf(person: String) = NetworkingRuntime.database.all().firstOrNull { it.nodeId.toHex() == person }?.localName ?: "Someone"
+
+    /** Blocked or removed: nothing of theirs rings or stays open. */
+    fun onPersonGone(person: String) {
+        if (!started) return
+        main.launch(Dispatchers.Main) {
+            LiveSession.onPersonGone(person)
+            onPersonSeen(person)
+        }
     }
 
     private fun unreadFrom(person: String): List<DeliveredMessage> = NetworkingRuntime.dtn.deliveredMessages()
@@ -247,6 +381,7 @@ object AlertCenter {
         val now = SystemClock.elapsedRealtime()
         val unread = unreadFrom(person)
         desk.onPersonSeen(person, keepSpeaking = true)
+        notifications().cancel(PRIORITY_TAG + person, PRIORITY_ID)
         unread.forEachIndexed { i, message ->
             val id = message.innerMessageId.toHex()
             texts[id] = message.text to message.language
@@ -269,10 +404,16 @@ object AlertCenter {
     fun onPersonSeen(person: String) {
         desk.onPersonSeen(person)
         notifications().cancel(PERSON + person, PERSON_ID)
+        notifications().cancel(PRIORITY_TAG + person, PRIORITY_ID)
         step()
     }
 
     // ------------------------------------------------------------------ the loudspeaker
+
+    /** True while this phone makes a sound, and for the moment after it that a room needs to go quiet. */
+    internal fun hearsItself() = sounding || SystemClock.elapsedRealtime() - lastSoundMs < PlanConfig.DEFAULT.ownVoiceTailMs
+
+    val inCall: Boolean get() = player.inCall
 
     /** The microphone just opened or closed. */
     fun onDictationChanged() { if (started) main.launch { step() } }
@@ -283,6 +424,7 @@ object AlertCenter {
         if (step.stop) stopSound()
         step.buzz?.let(player::buzz)
         step.start?.let(::startSound)
+        Awake.hold("sounds", desk.hasWork)
         if (desk.hasWork && ticking?.isActive != true) ticking = main.launch {
             while (desk.hasWork) {
                 delay(TICK_MS)
@@ -292,6 +434,7 @@ object AlertCenter {
     }
 
     private fun startSound(sound: Sound) {
+        sounding = true
         NetworkingRuntime.metrics.record("sound_start", mapOf("tone" to sound.tone.name, "kind" to sound.kind.name))
         if (sound.tone != Tone.SPEECH) {
             player.start(sound.tone) { ended(sound.id) }
@@ -312,13 +455,20 @@ object AlertCenter {
 
     private fun stopSound() {
         NetworkingRuntime.metrics.record("sound_stop", emptyMap())
+        quiet()
         player.stop()
         speaking?.cancel()
         speaking = null
         CaptureSession.speech.stopSpeaking()
     }
 
+    private fun quiet() {
+        lastSoundMs = SystemClock.elapsedRealtime()
+        sounding = false
+    }
+
     private fun ended(id: String) {
+        quiet()
         desk.finished(id)
         main.launch { step() }
     }
@@ -336,6 +486,8 @@ object AlertCenter {
             listOf(
                 channel(SOS_CHANNEL, "SOS", NotificationManager.IMPORTANCE_HIGH, "People nearby who need help"),
                 channel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_DEFAULT, "One card for each person who writes to you"),
+                channel(PRIORITY_CHANNEL, "Priority people", NotificationManager.IMPORTANCE_HIGH, "Messages from people you let ring like an alarm"),
+                channel(LIVE_CHANNEL, "Live sessions", NotificationManager.IMPORTANCE_HIGH, "Someone wants to talk with you live"),
                 channel(REQUEST_CHANNEL, "New people", NotificationManager.IMPORTANCE_LOW, "People who are not your contacts yet and want to message you"),
             ),
         )
@@ -364,6 +516,13 @@ object AlertCenter {
             ACTION_MUTE_SOS -> muteSos()
             ACTION_PLAY -> play(person)
             ACTION_BLOCK_SOS -> NetworkingRuntime.blockSos(person)
+            ACTION_NOT_NOW -> LiveSession.leave()
+            // The ring was seen. The message itself keeps its card until it is opened.
+            ACTION_PRIORITY_SEEN -> {
+                desk.onPersonSeen(person)
+                notifications().cancel(PRIORITY_TAG + person, PRIORITY_ID)
+                step()
+            }
         }
     }
 
@@ -383,10 +542,21 @@ object AlertCenter {
     const val OPEN_LOGS = "logs"
     const val OPEN_REQUESTS = "requests"
     const val OPEN_PERSON = "person:"
+    const val OPEN_LIVE = "live"
+    const val OPEN_LIVE_JOIN = "live-join"
+    const val TEST_PERSON = "test"
+    private const val ACTION_NOT_NOW = "com.chmod777.itantra.action.NOT_NOW"
+    internal const val ACTION_PRIORITY_SEEN = "com.chmod777.itantra.action.PRIORITY_SEEN"
+    internal const val ACTION_PLAY = "com.chmod777.itantra.action.PLAY"
+    private const val PRIORITY_CHANNEL = "priority"
+    private const val LIVE_CHANNEL = "live"
+    private const val PRIORITY_TAG = "priority:"
+    private const val MISSED = "missed:"
+    private const val PRIORITY_ID = 7400
+    private const val INVITE_ID = 7500
     private const val ACTION_SOS_SEEN = "com.chmod777.itantra.action.SOS_SEEN"
     private const val ACTION_MUTE_SOS = "com.chmod777.itantra.action.MUTE_SOS"
     private const val ACTION_BLOCK_SOS = "com.chmod777.itantra.action.BLOCK_SOS"
-    private const val ACTION_PLAY = "com.chmod777.itantra.action.PLAY"
     private const val SOS_CHANNEL = "sos"
     private const val MESSAGE_CHANNEL = "messages"
     private const val REQUEST_CHANNEL = "requests"

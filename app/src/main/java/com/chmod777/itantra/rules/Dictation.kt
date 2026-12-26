@@ -90,8 +90,8 @@ enum class AutoSend(val seconds: Int?) { OFF(null), AFTER_5(5), AFTER_10(10) }
  * One message being dictated: the text so far, and when it may go out by itself. It never goes out
  * by itself once the user has touched it, or while nobody is chosen as the receiver.
  */
-class Dictation(private val autoSend: AutoSend) {
-    var text = ""
+class Dictation(private val autoSend: AutoSend, before: String = "") {
+    var text = before
         private set
     /** The user typed or changed something. From then on only they can send it. */
     var touched = false
@@ -99,6 +99,8 @@ class Dictation(private val autoSend: AutoSend) {
     /** Words the speech model was unsure of, as ranges in [text]. */
     var unsure: List<IntRange> = emptyList()
         private set
+    /** Once the user has changed the text it is theirs, and late words must not land in it. */
+    private var edited = false
     private var quietSinceMs: Long? = null
     private var pending = 0
     private var speaking = false
@@ -116,7 +118,7 @@ class Dictation(private val autoSend: AutoSend) {
     fun onPieceHeard(heard: String, unsureInHeard: List<IntRange>, nowMs: Long) {
         pending = (pending - 1).coerceAtLeast(0)
         val words = heard.trim()
-        if (words.isEmpty() || touched) return
+        if (words.isEmpty() || edited) return
         val shift = heard.indexOf(words)
         val start = if (text.isEmpty()) 0 else text.length + 1
         text = if (text.isEmpty()) words else "$text $words"
@@ -128,8 +130,12 @@ class Dictation(private val autoSend: AutoSend) {
     /** The user put a finger on the text. The microphone closes, and nothing is sent by itself any more. */
     fun onTouched() { touched = true }
 
+    /** Someone was just chosen as the receiver. The user sees the countdown from its start. */
+    fun onReceiverChosen(nowMs: Long) { if (quietSinceMs != null) quietSinceMs = nowMs }
+
     fun onEdited(newText: String) {
         touched = true
+        edited = true
         text = newText
         unsure = emptyList()
     }

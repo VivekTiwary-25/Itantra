@@ -1,6 +1,12 @@
 package com.chmod777.itantra.ui.app
 
 import android.app.TimePickerDialog
+import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.chmod777.itantra.rules.AutoSend
+import com.chmod777.itantra.rules.ContactAlertSettings
+import com.chmod777.itantra.service.SoundPlayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -111,7 +117,7 @@ internal fun ReceivingChoice(chosen: SosReceiving, onChoose: (SosReceiving) -> U
 internal fun QuietHours() {
     val context = LocalContext.current
     val window by AlertCenter.settings.quietHours.collectAsState()
-    fun pick(minutes: Int, onPicked: (Int) -> Unit) = TimePickerDialog(context, { _, h, m -> onPicked(h * 60 + m) }, minutes / 60, minutes % 60, true).show()
+    fun pick(minutes: Int, onPicked: (Int) -> Unit) = pickTime(context, minutes, onPicked)
     SwitchRow("Quiet hours", "Messages still arrive, without a sound. First responder alarms still ring.", window != null) { on ->
         AlertCenter.settings.setQuietHours(if (on) DayWindow(22 * 60, 7 * 60) else null)
     }
@@ -123,17 +129,52 @@ internal fun QuietHours() {
     }
 }
 
+@Composable
+internal fun AutoSendChoice() {
+    var chosen by remember { mutableStateOf(AlertCenter.settings.autoSend) }
+    Choice(
+        listOf(
+            Triple(AutoSend.AFTER_5, "After 5 seconds of silence", "You see it count down. Talking again or touching the text stops it."),
+            Triple(AutoSend.AFTER_10, "After 10 seconds of silence", ""),
+            Triple(AutoSend.OFF, "Never", "It goes out when you tap Send."),
+        ),
+        chosen, { chosen = it; AlertCenter.settings.autoSend = it },
+    )
+}
+
 internal fun clock(minutes: Int) = "%02d:%02d".format(minutes / 60, minutes % 60)
+
+private fun pickTime(context: Context, minutes: Int, onPicked: (Int) -> Unit) =
+    TimePickerDialog(context, { _, h, m -> onPicked(h * 60 + m) }, minutes / 60, minutes % 60, true).show()
+
+/** Rings exactly like a real one, so that nobody finds out at night what their phone does not allow. */
+@Composable
+internal fun TestRingRow() {
+    var asked by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (asked) "Lock the phone now. It rings in a few seconds." else "Try it with the phone locked and silent.",
+            color = Ink.muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = { asked = true; AlertCenter.testRing() }, enabled = !asked) { Text("TEST RING", color = if (asked) Ink.quiet else Ink.gold, fontWeight = FontWeight.SemiBold) }
+    }
+}
 
 @Composable
 internal fun ContactSoundDialog(contact: TrustedContact, onClose: () -> Unit) {
     val person = contact.nodeId.toHex()
+    val context = LocalContext.current
     var settings by remember(person) { mutableStateOf(AlertCenter.settings.forContact(person)) }
+    fun save(next: ContactAlertSettings) {
+        settings = next
+        AlertCenter.settings.setForContact(person, next)
+    }
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = Ink.night,
         title = { Text("When ${contact.localName} writes", color = Ink.text, fontSize = 20.sp) },
         text = {
+          Column(Modifier.verticalScroll(rememberScrollState())) {
             Choice(
                 listOf(
                     Triple(ContactSound.CHIME, "Small chime", ""),
@@ -142,8 +183,29 @@ internal fun ContactSoundDialog(contact: TrustedContact, onClose: () -> Unit) {
                     Triple(ContactSound.RING, "Ring loudly", "Like a phone call, once."),
                 ),
                 settings.sound,
-                { settings = settings.copy(sound = it); AlertCenter.settings.setForContact(person, settings) },
+                { save(settings.copy(sound = it)) },
             )
+            Spacer(Modifier.height(18.dp))
+            Text("Ring like an alarm", color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text("Also in silent mode, in quiet hours and with the phone locked. It rings for a minute, up to five times, until you look.", color = Ink.muted, fontSize = 13.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(8.dp))
+            SwitchRow("If it sounds serious", "This phone looks for words like \"accident\" or \"hospital\". It can miss some.", settings.ringIfSerious) { save(settings.copy(ringIfSerious = it)) }
+            Spacer(Modifier.height(8.dp))
+            SwitchRow("At certain hours", "Every message in these hours.", settings.priorityHours != null) { on ->
+                save(settings.copy(priorityHours = if (on) DayWindow(22 * 60, 7 * 60) else null))
+            }
+            settings.priorityHours?.let { hours ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { pickTime(context, hours.fromMinute) { save(settings.copy(priorityHours = hours.copy(fromMinute = it))) } }) { Text("From ${clock(hours.fromMinute)}", color = Ink.gold, fontSize = 15.sp) }
+                    TextButton(onClick = { pickTime(context, hours.toMinute) { save(settings.copy(priorityHours = hours.copy(toMinute = it))) } }) { Text("to ${clock(hours.toMinute)}", color = Ink.gold, fontSize = 15.sp) }
+                }
+            }
+            if (settings.ringIfSerious || settings.priorityHours != null) {
+                if (SoundPlayer.totalSilence(context)) WarningStrip("This phone is in total silence now. ${contact.localName}'s message cannot ring while it stays on.", Modifier.padding(top = 8.dp))
+                else if (!canCoverTheScreen(context)) WarningStrip("It will ring, but not light up a locked screen. Allow that under Setup.", Modifier.padding(top = 8.dp))
+                TestRingRow()
+            }
+          }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("Done", color = Ink.gold) } }
     )

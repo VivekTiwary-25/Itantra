@@ -17,8 +17,16 @@ class SpeechEngine(context: Context) {
 
     fun transcribe(wavFilePath: String, languageCode: String): String {
         val (samples, sampleRate) = readWavAsFloatArray(wavFilePath)
+        return recognize(samples, sampleRate, languageCode)
+    }
 
-        return recognizerManager.recognizeAudio(
+    /** A piece of speech straight from the microphone, at 16,000 Hz. */
+    fun transcribe(samples: ShortArray, languageCode: String): String =
+        recognize(FloatArray(samples.size) { samples[it] / 32768.0f }, 16_000, languageCode)
+
+    /** One at a time: changing the language frees the model that another thread may be using. */
+    private fun recognize(samples: FloatArray, sampleRate: Int, languageCode: String): String = synchronized(recognizerManager) {
+        recognizerManager.recognizeAudio(
             samples = samples,
             sampleRate = sampleRate,
             language = languageCode

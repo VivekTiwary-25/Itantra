@@ -37,6 +37,17 @@ class AlertDeskTest {
         desk.onMessage(person, id, settings, false, quiet, 12 * 60, now)
 
     @Test
+    fun `a test ring is a real one, and stops when it is seen`() {
+        desk.testRing("test", now)
+        run(200)
+        assertEquals(listOf(0L to Tone.PRIORITY, 180L to Tone.PRIORITY), heard)
+        desk.onPersonSeen("test")
+        step()
+        assertNull(playing)
+        assertFalse(desk.isRingingFor("test"))
+    }
+
+    @Test
     fun `a first responder hears the alarm at once, after a minute, then every three until they look`() {
         sos("1", FIRST_RESPONDER)
         run(500)

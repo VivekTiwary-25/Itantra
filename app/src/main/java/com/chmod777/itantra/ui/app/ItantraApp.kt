@@ -10,6 +10,10 @@ import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.RadioStatus
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.SoundPlayer
+import com.chmod777.itantra.identity.TrustMethod
+import com.chmod777.itantra.live.LiveState
+import com.chmod777.itantra.voice.LiveSession
 import com.chmod777.itantra.service.NetworkingRuntime
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -48,7 +52,8 @@ import com.chmod777.itantra.ui.lab.NetworkLabActivity
  */
 sealed interface Route {
     data object Main : Route
-    data object HandsFree : Route
+    /** Talking live with someone, or calling them. */
+    data object Live : Route
     data object NewMessage : Route
     data object Logs : Route
 
@@ -121,7 +126,7 @@ private fun openQuickSettings(context: android.content.Context) {
  */
 private fun encodeRoute(route: Route): String = when (route) {
     Route.Main -> "main"
-    Route.HandsFree -> "handsfree"
+    Route.Live -> "live"
     Route.NewMessage -> "new"
     Route.Logs -> "logs"
     Route.LegacyMain -> "legacy"
@@ -141,7 +146,7 @@ private fun encodeRoute(route: Route): String = when (route) {
 }
 
 private fun decodeRoute(value: String): Route = when {
-    value == "handsfree" -> Route.HandsFree
+    value == "live" -> Route.Live
     value == "new" -> Route.NewMessage
     value == "logs" -> Route.Logs
     value == "legacy" -> Route.LegacyMain
@@ -207,6 +212,9 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         if (!state.onboardingSeen && Route.Onboarding !in stack) stack.add(Route.Onboarding)
     }
     val incomingSos = rememberIncomingSos()
+    val live by LiveSession.state.collectAsState()
+    // Looked at again each time the app comes to the front, which is where the user changes it.
+    var totalSilence by remember { mutableStateOf(false) }
 
     // Shaking is for when something is wrong, not when something is happening: never while a
     // take is being recorded or decoded, and never during an SOS.
@@ -269,6 +277,10 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         if (stack.last() == Route.QrScan) people.stopScan()
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
+    fun personName(hex: String) = state.contacts.firstOrNull { it.nodeId.toHex() == hex }?.localName ?: "Someone"
+    fun callLive(person: String) {
+        if (state.callLive(person)) push(Route.Live)
+    }
     fun resetToMain() {
         state.dismissCaptureError()
         stack.clear()
@@ -286,6 +298,11 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
             where == AlertCenter.OPEN_OWN_SOS -> Route.SosActive
             where == AlertCenter.OPEN_LOGS -> Route.Logs
             where == AlertCenter.OPEN_REQUESTS -> Route.AddPerson
+            where == AlertCenter.OPEN_LIVE -> Route.Live
+            where == AlertCenter.OPEN_LIVE_JOIN -> {
+                state.joinLive()
+                Route.Live
+            }
             where.startsWith(AlertCenter.OPEN_HELPING) -> Route.HelpingSos(where.removePrefix(AlertCenter.OPEN_HELPING))
             where.startsWith(AlertCenter.OPEN_PERSON) -> {
                 store.refresh()
@@ -311,7 +328,10 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
     val lifecycle = (context.findActivity() as? ComponentActivity)?.lifecycle
     DisposableEffect(here, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) AlertCenter.onScreen = here
+            if (event == Lifecycle.Event.ON_RESUME) {
+                AlertCenter.onScreen = here
+                totalSilence = SoundPlayer.totalSilence(context) && AlertCenter.wantsAlarms()
+            }
             if (event == Lifecycle.Event.ON_PAUSE) AlertCenter.onScreen = null
         }
         lifecycle?.addObserver(observer)
@@ -346,7 +366,13 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onPttReleased = { state.startTranscription("PTT") },
                 // Checked here rather than inside the screen: with no microphone there is
                 // nothing for Hands-free to do but pulse at the user.
-                onHandsFree = { if (state.requestCapture()) push(Route.HandsFree) },
+                onHandsFree = {
+                    if (state.requestCapture()) {
+                        state.beginTypedMessage()
+                        state.dictate()
+                        push(Route.NewMessage)
+                    }
+                },
                 onWrite = {
                     state.beginTypedMessage()
                     push(Route.NewMessage)
@@ -367,6 +393,13 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onOpenIncomingSos = { push(Route.IncomingSos) },
                 requestCount = requests.size,
                 onOpenRequests = { push(Route.AddPerson) },
+                liveLine = when (val now = live) {
+                    is LiveState.Open -> "Live with ${personName(now.person)}"
+                    is LiveState.Calling -> "Calling ${personName(now.person)}"
+                    else -> null
+                },
+                onOpenLive = { push(Route.Live) },
+                totalSilence = totalSilence,
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 captureError = state.captureError,
                 onCaptureErrorAction = ::captureErrorAction,
@@ -378,7 +411,11 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 recordingFile = state.recordingFile,
                 onStartRecording = state::startRecording,
                 onStopRecording = state::stopRecording,
-                onOpenHandsFree = { push(Route.HandsFree) },
+                onOpenHandsFree = {
+                    state.beginTypedMessage()
+                    state.dictate()
+                    push(Route.NewMessage)
+                },
                 onOpenText = {
                     state.beginTypedMessage()
                     push(Route.NewMessage)
@@ -413,6 +450,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onRenameContact = state::renameContact,
                 onRemoveContact = state::removeContact,
                 onBlockContact = state::blockContact,
+                onCall = { callLive(it.nodeId.toHex()) },
                 blockedCount = NetworkingRuntime.database.blocked().size,
                 onBlocked = { push(Route.Blocked) },
                 onBack = ::pop,
@@ -651,18 +689,36 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 )
             }
 
-            Route.HandsFree -> HandsFreeScreen(
-                onStartRecording = state::startRecording,
-                onStopRecording = state::stopRecording,
-                onBack = ::pop,
-                // A take that heard nothing leaves the person here, on the screen they were
-                // using, with the reason under the orb. Nothing navigates on a failure.
-                onDone = { state.startTranscription("HANDSFREE") },
-                isTranscribing = state.isTranscribing,
-                captureError = state.captureError,
-                onCaptureErrorAction = ::captureErrorAction,
-                modifier = modifier
-            )
+            Route.Live -> {
+                val ended by LiveSession.ended.collectAsState()
+                val hold by LiveSession.holdToTalk.collectAsState()
+                val speaking by LiveSession.speaking.collectAsState()
+                val problem by LiveSession.problem.collectAsState()
+                val person = (live as? LiveState.With)?.person ?: ended?.person
+                val contact = state.contacts.firstOrNull { it.nodeId.toHex() == person }
+                if (person == null) {
+                    LaunchedEffect(Unit) { pop() }
+                } else {
+                    LiveScreen(
+                        state = live,
+                        name = contact?.localName ?: "Someone",
+                        verified = contact?.trustMethod == TrustMethod.QR_VERIFIED,
+                        ended = ended?.why,
+                        said = if (LiveSession.sinceWallMs == 0L || live is LiveState.Calling || live is LiveState.Invited) emptyList()
+                        else store.messages.filter { it.peerNodeIdHex == person && it.timestamp >= LiveSession.sinceWallMs },
+                        holdToTalk = hold,
+                        onHoldToTalk = LiveSession::setHoldToTalk,
+                        speaking = speaking,
+                        problem = problem ?: state.captureError?.message,
+                        onPress = LiveSession::press,
+                        onJoin = state::joinLive,
+                        onLeave = LiveSession::leave,
+                        onCallAgain = if (contact == null) null else ({ state.callLive(person) }),
+                        onBack = ::pop,
+                        modifier = modifier
+                    )
+                }
+            }
 
             Route.Logs -> LogsScreen(
                 messages = store.messages,
@@ -674,6 +730,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
             Route.NewMessage -> ComposerScreen(
                 draft = state.draft,
                 onDraftChange = { state.draft = it },
+                onDictate = state::dictate,
                 recipients = state.recipients,
                 selectedRecipientHex = state.selectedRecipientHex,
                 onSelectRecipient = { state.selectedRecipientHex = it },
@@ -713,7 +770,15 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                             message.peerNodeIdHex?.let { state.selectedRecipientHex = it }
                             state.startTranscription("REPLY")
                         },
-                        onHandsFreeReply = { push(Route.HandsFree) },
+                        onHandsFreeReply = {
+                            if (state.requestCapture()) {
+                                state.beginTypedMessage()
+                                message.peerNodeIdHex?.let { state.selectedRecipientHex = it }
+                                state.dictate()
+                                push(Route.NewMessage)
+                            }
+                        },
+                        onCall = { message.peerNodeIdHex?.let(::callLive) },
                         onTypeReply = {
                             state.beginTypedMessage()
                             message.peerNodeIdHex?.let { state.selectedRecipientHex = it }
@@ -723,6 +788,17 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     )
                 }
             }
+        }
+        (live as? LiveState.Invited)?.takeIf { stack.last() != Route.Live }?.let { inviting ->
+            LiveInvitationCard(
+                name = personName(inviting.person),
+                onJoin = {
+                    state.joinLive()
+                    push(Route.Live)
+                },
+                onNotNow = LiveSession::leave,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
         added?.let { person ->
             AddedCard(

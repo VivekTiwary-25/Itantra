@@ -90,6 +90,9 @@ data class PlanConfig(
     val contactRingMs: Long = 8 * SECOND,
 
     // --- Clashes ---
+    /** "Test ring": time to lock the phone first, and how long it rings. */
+    val testRingAfterMs: Long = 8 * SECOND,
+    val testRingForMs: Long = 15 * SECOND,
     /** While the user dictates, only a first responder alarm may break in, and only after this. */
     val dictationHoldMs: Long = 20 * SECOND,
 
@@ -153,6 +156,9 @@ data class PlanConfig(
     /** Sound kept from before speech was noticed, so that the first word is whole. */
     val speechLeadMs: Long = 300,
     val speechPieceMaxMs: Long = 20 * SECOND,
+
+    /** What the microphone hears this long after the phone's own voice is still its echo. */
+    val ownVoiceTailMs: Long = 300,
 
     // --- Live session ---
     /** An invitation rings this long. */

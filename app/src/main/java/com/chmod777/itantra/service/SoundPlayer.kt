@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.VolumeShaper
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -54,6 +55,8 @@ class SoundPlayer(context: Context) {
                 next.setOnCompletionListener { onDone() }
                 next.setOnErrorListener { _, _, _ -> onDone(); true }
                 next.prepare()
+                // Never a sudden full blast, least of all into someone's earphones.
+                if (alarm) next.createVolumeShaper(GENTLE).apply(VolumeShaper.Operation.PLAY)
                 next.start()
                 player = next
                 return
@@ -83,6 +86,8 @@ class SoundPlayer(context: Context) {
     val inCall: Boolean get() = audio.mode != AudioManager.MODE_NORMAL
 
     companion object {
+        private val GENTLE = VolumeShaper.Configuration.Builder().setDuration(10_000).setCurve(floatArrayOf(0f, 1f), floatArrayOf(0.3f, 1f)).setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR).build()
+
         /** "Total silence": not even an alarm may sound, and only the user can change that. */
         fun totalSilence(context: Context): Boolean =
             context.getSystemService(NotificationManager::class.java).currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE

@@ -250,6 +250,7 @@ object NetworkingRuntime {
     }
 
     fun blockContact(nodeIdHex: String) {
+        AlertCenter.onPersonGone(nodeIdHex)
         people.blockContact(nodeIdHex)
         sos.onBlocksChanged()
     }
@@ -308,6 +309,7 @@ object NetworkingRuntime {
                 mutableSession.value = session
                 try {
                     session.start()
+                    session.core.inLiveSession = live
                     applyNeeds()
                     // The code on the screen names this phone's place in the air, which is new now.
                     if (people.code.value != null) people.startShowing()
@@ -340,11 +342,24 @@ object NetworkingRuntime {
         }
     }
 
+    /** The connection to the person in the live session stays open, and is made again when it breaks. */
+    fun setLivePartner(sessionKey: String?, talking: Boolean) {
+        live = talking
+        val core = mutableSession.value?.core
+        val phone = if (sessionKey == null) null else core?.session(sessionKey)?.peerShortIdHex ?: livePhone
+        core?.inLiveSession = talking
+        if (phone == livePhone) return
+        livePhone = phone
+        applyNeeds()
+    }
+
+    @Volatile private var live = false
+    @Volatile private var livePhone: String? = null
     @Volatile private var sosNeeds = emptySet<String>() to emptySet<String>()
 
     private fun applyNeeds() {
         val (connectTo, keep) = sosNeeds
-        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value, keep)
+        mutableSession.value?.ble?.setNeeds(connectTo + people.wants.value + setOfNotNull(livePhone), keep + setOfNotNull(livePhone))
     }
 
     private fun deviceLabel(): String = "${Build.MODEL.replace(' ', '_')}-${Primitives.randomBytes(2).toHex()}"
