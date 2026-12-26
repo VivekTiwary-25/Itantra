@@ -2,6 +2,7 @@ package com.chmod777.itantra
 
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
@@ -51,6 +52,27 @@ class SosStoreInstrumentedTest {
             assertArrayEquals(ByteArray(32) { 2 }, back.resumeSecret)
         }
     }
+
+    @Test
+    fun onAFullPhoneCarriedMessagesMakeRoomForTheChat() {
+        open().use { db ->
+            db.save(sos("a"))
+            val row = "INSERT INTO bundles(storage_key,bundle_id,immutable_blob,size,priority,copy_tokens,hop_count,age_base_ms,age_base_elapsed_ms,age_base_boot,origin,created_wall,last_updated) VALUES(?,?,zeroblob(1200),1200,0,1,0,0,0,0,?,0,0)"
+            db.writableDatabase.execSQL(row, arrayOf("own", "own", "LOCAL"))
+            var carried = 0
+            db.writableDatabase.maximumSize = 600_000
+            assertThrows(SQLiteFullException::class.java) { while (true) db.writableDatabase.execSQL(row, arrayOf("r$carried", "r${carried++}", "RELAY")) }
+            val said = List(300) { "line $it " + "x".repeat(200) }
+            said.forEachIndexed { i, text -> db.addLine("a", SosChatLine(true, "en", text, i.toLong(), i.toLong())) }
+            assertEquals(said, db.load().single().lines.map { it.text })
+            db.rawCount("SELECT COUNT(*) FROM bundles WHERE origin='LOCAL'").let { assertEquals("own messages stay", 1, it) }
+            // With nothing left to give up, the SOS still goes on.
+            repeat(5_000) { db.addLine("a", SosChatLine(true, "en", "y".repeat(500), 1_000L + it, 1_000L + it)) }
+            assertEquals(0, db.rawCount("SELECT COUNT(*) FROM bundles WHERE origin='RELAY'"))
+        }
+    }
+
+    private fun NetDatabase.rawCount(sql: String) = readableDatabase.rawQuery(sql, null).use { it.moveToFirst(); it.getInt(0) }
 
     @Test
     fun aChatCannotBeRemovedButAnEmptySosCan() {

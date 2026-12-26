@@ -4,7 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteFullException
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.AgeState
 import com.chmod777.itantra.dtn.BundleOrigin
@@ -426,7 +428,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         }
     }
 
-    override fun save(sos: SavedSos) {
+    override fun save(sos: SavedSos) = keepGoing {
         val values = ContentValues().apply {
             put("sos_id", sos.sosIdHex)
             put("mine", sos.mine)
@@ -451,7 +453,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         if (db.update("sos", values, "sos_id=?", arrayOf(sos.sosIdHex)) == 0) db.insertOrThrow("sos", null, values)
     }
 
-    override fun addLine(sosIdHex: String, line: SosChatLine) {
+    override fun addLine(sosIdHex: String, line: SosChatLine) = keepGoing {
         db.insertOrThrow(
             "sos_lines", null,
             ContentValues().apply {
@@ -494,16 +496,46 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         expected = c.long("expected"),
     )
 
-    override fun <T> transaction(block: () -> T): T {
+    override fun <T> transaction(block: () -> T): T = makingRoom {
         val database = db
         database.beginTransaction()
         try {
             val result = block()
             database.setTransactionSuccessful()
-            return result
+            result
         } finally {
             database.endTransaction()
         }
+    }
+
+    /**
+     * When the disk is full, messages that are carried for others go first and
+     * [write] is tried again. The user's own messages and SOS chats are never given up.
+     */
+    private fun <T> makingRoom(write: () -> T): T {
+        // Inside a transaction the outermost one starts again as a whole.
+        if (db.inTransaction()) return write()
+        while (true) {
+            try {
+                return write()
+            } catch (e: SQLiteFullException) {
+                if (!dropSomeCarried()) throw e
+            }
+        }
+    }
+
+    private fun dropSomeCarried(): Boolean = try {
+        db.delete("bundles", "storage_key IN (SELECT storage_key FROM bundles WHERE origin=? ORDER BY priority, last_updated LIMIT 32)", arrayOf(BundleOrigin.RELAY.name)) > 0
+    } catch (_: SQLiteFullException) {
+        false
+    }
+
+    /** An SOS goes on also when nothing can be written any more. */
+    private fun keepGoing(write: () -> Unit) = try {
+        makingRoom(write)
+    } catch (e: SQLiteFullException) {
+        Log.e("ITANTRA_DB", "the phone is full, part of an SOS is only in memory", e)
+        Unit
     }
 
     companion object {

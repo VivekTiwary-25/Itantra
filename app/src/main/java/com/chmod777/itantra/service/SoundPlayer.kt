@@ -55,6 +55,7 @@ class SoundPlayer(context: Context) {
                 next.setOnCompletionListener { onDone() }
                 next.setOnErrorListener { _, _, _ -> onDone(); true }
                 next.prepare()
+                if (hushed) next.setVolume(0f, 0f)
                 // Never a sudden full blast, least of all into someone's earphones.
                 if (alarm) next.createVolumeShaper(GENTLE).apply(VolumeShaper.Operation.PLAY)
                 next.start()
@@ -86,6 +87,9 @@ class SoundPlayer(context: Context) {
     val inCall: Boolean get() = audio.mode != AudioManager.MODE_NORMAL
 
     companion object {
+        /** Only the tests on someone's own phone set this: everything happens as always, but nothing is heard. */
+        @Volatile var hushed = false
+
         private val GENTLE = VolumeShaper.Configuration.Builder().setDuration(10_000).setCurve(floatArrayOf(0f, 1f), floatArrayOf(0.3f, 1f)).setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR).build()
 
         /** "Total silence": not even an alarm may sound, and only the user can change that. */
