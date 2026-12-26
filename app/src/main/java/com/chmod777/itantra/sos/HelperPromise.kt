@@ -27,15 +27,27 @@ class HelperPromise(private val config: PlanConfig, val acceptedAtMs: Long) {
     private var lostAtMs: Long? = null
     private var arrived = false
 
-    fun renewed(nowMs: Long) { renewedAtMs = nowMs }
+    private var graceUsed = false
+
+    fun renewed(nowMs: Long) {
+        renewedAtMs = nowMs
+        graceUsed = false
+    }
     fun arrived() { arrived = true }
     fun linkLost(nowMs: Long) { if (lostAtMs == null) lostAtMs = nowMs }
 
-    /** Coming back is itself an answer: the promise starts afresh. */
+    /**
+     * A phone that reconnects by itself has not answered "Still going?", so the time runs on. Only
+     * if it ran out meanwhile is there a last chance to answer, and only one.
+     */
     fun linkBack(nowMs: Long) {
         if (lostAtMs == null) return
         lostAtMs = null
-        renewedAtMs = nowMs
+        val lastChance = nowMs - config.helperPromptAfterMs
+        if (renewedAtMs < lastChance && !graceUsed) {
+            renewedAtMs = lastChance
+            graceUsed = true
+        }
     }
 
     fun stateAt(nowMs: Long): State {
