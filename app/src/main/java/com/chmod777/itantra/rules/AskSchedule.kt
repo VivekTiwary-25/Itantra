@@ -9,6 +9,10 @@ data class AskCandidate(
     val receiving: SosReceiving,
     val hasOwnSos: Boolean,
     val signalDbm: Int?,
+    /** There is an encrypted connection to it. A phone that is only heard may not exist at all. */
+    val connected: Boolean = false,
+    /** Connected and able to help as far as it said itself, but a signal in its name says it is off or in need. */
+    val doubtful: Boolean = false,
 )
 
 /** Who is asked to help, and when. Nobody is asked twice for the same SOS. */
@@ -22,15 +26,24 @@ class AskSchedule(private val config: PlanConfig) {
 
     /**
      * The phones to ask now. [normalAsked] counts normal phones already asked for this SOS and
-     * [alreadyAsked] holds every phone asked, of either kind. When to stop asking is the caller's
-     * decision, because a helper dropping out starts that time again but not the count.
+     * [alreadyAsked] holds every phone asked, of either kind. [normalReal] leaves out those of
+     * [normalAsked] that have not turned into a real connection in time: made-up signals may use up
+     * the turns of phones that are only heard, but not those of connected ones. When to stop asking is
+     * the caller's decision, because a helper dropping out starts that time again but not the count.
      */
-    fun next(askingForMs: Long, inRange: List<AskCandidate>, alreadyAsked: Set<String>, normalAsked: Int): List<AskCandidate> {
+    fun next(askingForMs: Long, inRange: List<AskCandidate>, alreadyAsked: Set<String>, normalAsked: Int, normalReal: Int = normalAsked): List<AskCandidate> {
         if (askingForMs < 0) return emptyList()
         val free = inRange.filter { it.receiving != SosReceiving.OFF && !it.hasOwnSos && it.key !in alreadyAsked }.distinctBy { it.key }
-        val responders = free.filter { it.receiving == SosReceiving.FIRST_RESPONDER }
-        val nearest = free.filter { it.receiving == SosReceiving.NORMAL }.sortedByDescending { it.signalDbm ?: Int.MIN_VALUE }
-        return responders + nearest.take((normalLimitAt(askingForMs) - normalAsked).coerceAtLeast(0))
+        val (doubtful, sure) = free.partition { it.doubtful }
+        val responders = sure.filter { it.receiving == SosReceiving.FIRST_RESPONDER }
+        val limit = normalLimitAt(askingForMs)
+        var all = normalAsked
+        var real = normalReal
+        val nearest = sure.filter { it.receiving == SosReceiving.NORMAL }.sortedByDescending { it.signalDbm ?: Int.MIN_VALUE }.filter {
+            ((if (it.connected) real else all) < limit).also { yes -> if (yes) { all++; real++ } }
+        }
+        // They cost nobody's turn. If the signal was right, their phone simply does not show it.
+        return responders + nearest + if (askingForMs >= config.askWiderAtMs) doubtful else emptyList()
     }
 
     /**

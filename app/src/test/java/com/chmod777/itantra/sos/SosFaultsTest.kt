@@ -340,7 +340,9 @@ class SosFaultsTest {
         asker.sos.startSos(null, "en")
         w.run(400)
         assertEquals(0, off.offersFrom(asker))
-        assertEquals(0, busy.offersFrom(asker))
+        // Its signal could be faked, so the connected phone may be tried. It knows better and shows nothing.
+        assertEquals(0, busy.list.size)
+        assertEquals(0, busy.count<SosEvent.Asked>())
         assertEquals(1, near.offersFrom(asker))
         assertEquals(1, asker.mine!!.askedCount)
     }

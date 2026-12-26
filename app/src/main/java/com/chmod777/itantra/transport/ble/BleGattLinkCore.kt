@@ -53,6 +53,18 @@ abstract class BleGattLinkCore(
     @Volatile private var peerShortId: ByteArray? = initialPeerShortId
     final override val peerSessionId: ByteArray get() = peerShortId ?: ByteArray(LinkFrame.SHORT_ID_BYTES)
 
+    // Set by [BleLinkManager] before the link is handed on.
+    @Volatile private var givenName: String? = null
+    final override var peerName: String
+        get() = givenName ?: peerSessionId.toHex()
+        internal set(value) { givenName = value }
+    @Volatile private var device: String? = null
+    final override var sourceKey: String
+        get() = device ?: peerName
+        internal set(value) { device = value }
+    @Volatile internal var onReplaces: (BleGattLinkCore) -> Unit = {}
+    final override fun replaces(older: PeerLink) { (older as? BleGattLinkCore)?.let(onReplaces) }
+
     @Volatile protected var attMtu: Int = GattProfile.DEFAULT_ATT_MTU
     final override val negotiatedMtu: Int? get() = attMtu
 

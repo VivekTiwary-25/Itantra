@@ -305,13 +305,17 @@ class BleLinkManager(
     private fun register(link: BleGattLinkCore, address: String?) {
         val peerId = link.peerSessionId.toHex()
         val existing = links[peerId]
+        link.sourceKey = address ?: peerId
         if (existing != null && existing.state == PeerLink.State.READY) {
             val apartMs = (link.readyAtNs - existing.readyAtNs) / 1_000_000
-            val keepNewer = policy.keepNewerDuplicate(localShortId, link.peerSessionId, existing.role, existing.readyAtNs, link.role, link.readyAtNs)
-            val (keep, drop) = if (keepNewer) link to existing else existing to link
-            metrics.record("link_duplicate_resolved", mapOf("kept" to keep.linkId, "dropped" to drop.linkId, "apart_ms" to apartMs))
-            drop.closeKeepingConnection()
-            if (keep === existing) return
+            val decision = policy.onDuplicate(localShortId, link.peerSessionId, existing.role, existing.readyAtNs, link.role, link.readyAtNs)
+            metrics.record("link_duplicate", mapOf("older" to existing.linkId, "newer" to link.linkId, "decision" to decision.name, "apart_ms" to apartMs))
+            when (decision) {
+                ConnectionRolePolicy.Duplicate.KEEP_OLDER -> return link.closeKeepingConnection()
+                ConnectionRolePolicy.Duplicate.KEEP_NEWER -> existing.closeKeepingConnection()
+                // Both stay until the handshake shows whether this is the same phone. A stranger stays under a name of its own.
+                ConnectionRolePolicy.Duplicate.WAIT_FOR_PROOF -> link.peerName = "$peerId~${link.linkId}"
+            }
         }
         // A different short ID on the same device means the peer restarted iTantra:
         // its old session is gone, so our old link to it is stale.
@@ -321,18 +325,31 @@ class BleLinkManager(
                 stale.closeKeepingConnection()
             }
         }
-        links[peerId] = link
+        link.onReplaces = { older -> replace(older, link) }
+        links[link.peerName] = link
         address?.let { linkedAddresses[link] = it }
         onLinkReady(link)
         scope.launch {
             link.stateFlow.first { it == PeerLink.State.CLOSED || it == PeerLink.State.FAILED }
-            links.remove(peerId, link)
+            links.remove(link.peerName, link)
             linkedAddresses.remove(link)
             lastVisitMs[peerId] = clock.elapsedMs()
             if (!links.containsKey(peerId)) sosLinks -= peerId
             publishStatus()
         }
         publishStatus()
+    }
+
+    /** [link] was proven to lead to the same phone as [older], so it takes over the name too. */
+    private fun replace(older: BleGattLinkCore, link: BleGattLinkCore) {
+        if (older === link) return
+        metrics.record("link_replaced", mapOf("kept" to link.linkId, "dropped" to older.linkId))
+        if (links[older.peerName] === older && older.peerSessionId.contentEquals(link.peerSessionId)) {
+            links.remove(link.peerName, link)
+            link.peerName = older.peerName
+            links[link.peerName] = link
+        }
+        older.closeKeepingConnection()
     }
 
     /** Rotates the advertised ID (audit #7), only when no link is being set up or held. */

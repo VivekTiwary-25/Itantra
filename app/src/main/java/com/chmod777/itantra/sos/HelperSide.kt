@@ -50,6 +50,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var trust = SosTrustState.ENCRYPTED_UNVERIFIED
         var code: CodeExchange? = null
         var codeRuns = 0
+        var lastCodeAtMs = 0L
         var acceptedAtMs = 0L
         var secret: ByteArray? = null
         var goingDueMs: Long? = null
@@ -177,7 +178,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
 
     fun onBlocksChanged() {
         entries.values.forEach { e -> e.personKey?.let { e.blocked = s.people.isBlocked(it) } }
-        entries.values.filter { it.blocked && (it.phase == Phase.ACTIVE || it.phase == Phase.ACCEPTED_WAITING) }.map { it.hex }.forEach(::leave)
+        entries.values.filter { it.blocked }.map { it.hex }.forEach(::leave)
         publish()
     }
 
@@ -234,7 +235,9 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val maybe = if (going.all { it.shortId in heard }) emptyList() else heard.values.filter { it.sosOpen }.map { it.shortIdHex }
         // It no longer signals an SOS. Ask it directly, one at a time, before believing that.
         val over = entries.values.firstOrNull { e -> e.isOpen && e.sessionKey !in linkedKeys && e.shortId?.let { heard[it]?.sosOpen == false } == true }
-        return (going.mapNotNull { it.shortId } + maybe + listOfNotNull(over?.shortId)).toSet() - linkedIds
+        // Only a signal says that someone is helping there. A first responder's alarm goes on until that is known for sure.
+        val unsure = entries.values.firstOrNull { e -> receiving() == SosReceiving.FIRST_RESPONDER && e.phase == Phase.OFFERED && e.hint != null && e.sessionKey !in linkedKeys && e.shortId in heard }
+        return (going.mapNotNull { it.shortId } + maybe + listOfNotNull(over?.shortId, unsure?.shortId)).toSet() - linkedIds
     }
 
     fun keeps(): Set<String> = entries.values.filter { it.onTheWay || it.phase == Phase.ACTIVE }.mapNotNull { it.shortId }.toSet()
@@ -246,6 +249,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 val secret = e.secret
                 if (e.phase == Phase.ACCEPTED_WAITING && secret != null) s.post(e.sessionKey, SosAcceptFrame(e.id, secret))
                 else s.post(e.sessionKey, SosSyncFrame(e.id, e.expected))
+                // The answer may have been lost with the last connection.
+                if (e.personKey == null) askForTag(e, handle)
             } else if (e.phase == Phase.ACTIVE && s.session(e.sessionKey) == null) {
                 e.secret?.let { s.post(handle.peerSessionKey, SosResumeFrame(e.id, SosResumeFrame.proof(true, e.id, it, handle.handshakeHash))) }
             }
@@ -290,6 +295,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 val tag = frame.tag.toHex()
                 e.personKey = tag
                 e.blocked = s.people.isBlocked(tag)
+                if (e.blocked) leave(hex)
                 if (e.waitForTagUntilMs != null) announce(e) else save(e)
             }
             is SosSyncFrame -> if (e.phase == Phase.ACTIVE && syncs.tryAcquire(key, s.now)) {
@@ -348,14 +354,20 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         if (e.onTheWay && secret != null) s.post(key, SosAcceptFrame(e.id, secret)) else s.post(key, SosSyncFrame(e.id, e.expected))
         val again = known != null && frame.round > e.round
         e.round = frame.round
-        val tagKey = if (e.personKey == null) s.people.keyFor(handle.handshakeHash) else null
-        if (tagKey != null) s.post(key, BlockKeyFrame(FrameType.SOS_BLOCK_KEY, e.id, tagKey.publicKey, tagKey.signature))
+        val asksForTag = e.personKey == null && askForTag(e, handle)
         if (known == null) {
-            if (tagKey == null) announce(e) else e.waitForTagUntilMs = s.now + s.plan.blockTagWaitMs
+            if (!asksForTag) announce(e) else e.waitForTagUntilMs = s.now + s.plan.blockTagWaitMs
         } else if (again && e.visible) ask(e)
         save(e)
         publish()
         s.metrics.record("sos_offer_rx", mapOf("link" to handle.linkId))
+    }
+
+    /** False when this phone has no use for a tag. */
+    private fun askForTag(e: Entry, handle: SessionHandle): Boolean {
+        val key = s.people.keyFor(handle.handshakeHash) ?: return false
+        s.post(handle.peerSessionKey, BlockKeyFrame(FrameType.SOS_BLOCK_KEY, e.id, key.publicKey, key.signature))
+        return true
     }
 
     private fun lose(e: Entry) {
@@ -414,10 +426,12 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     }
 
     private fun setHelp(e: Entry, help: HelpState) {
-        val before = e.shownHelp
+        val shown = e.shownHelp
+        val before = e.help
         e.help = help
         e.hint = null
-        if (before != help) helpChanged(e, before, help, ring = true)
+        // Measured against what the sender's phone said last, not against a signal, which could have been faked to keep this quiet.
+        if (before != help || shown != help) helpChanged(e, before, help, ring = true)
     }
 
     /** Good enough for the words and the order in the list. Whether this phone may help is never decided by it. */
@@ -449,7 +463,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         if (e.phase != Phase.ACTIVE) return
         when (frame.step) {
             SosCodeFrame.Step.COMMIT -> {
-                if (e.codeRuns >= s.plan.maxCodeRunsPerSos) return
+                if (e.codeRuns >= s.plan.maxCodeRunsPerSos && s.now - e.lastCodeAtMs < s.plan.codeAgainAfterMs) return
+                e.lastCodeAtMs = s.now
                 e.codeRuns++
                 val exchange = CodeExchange.forHelper(handle.handshakeHash, e.id)
                 e.code = exchange
@@ -482,7 +497,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 sosIdHex = e.hex, personKey = e.personKey, words = e.words, startedAtMs = e.startedAtMs, phase = e.phase,
                 help = e.shownHelp, comingSinceMs = e.comingSinceMs, signal = e.signal, trust = e.trust, shortAuthString = e.code?.code,
                 chat = e.chat.toList(), stillGoingDueAtMs = e.goingDueMs, arrived = e.arrived, couldNotReach = e.couldNotReach,
-                realApp = e.realApp, helpIsHint = e.hint != null,
+                realApp = e.realApp, toldHelp = e.help,
             )
         }
     }

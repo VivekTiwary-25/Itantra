@@ -15,12 +15,16 @@ data class PlanConfig(
     /** A lost connection becomes "out of contact" after this long, and asking starts again. */
     val helperOutOfContactAfterMs: Long = 1 * MINUTE,
 
-    /** Nobody who has not arrived by now keeps others away any longer, however often they say "still going". */
+    /** Nobody who has not arrived by now keeps others away any longer, however often they say "still going". All their accepts count together. */
     val helperMaxMs: Long = 20 * MINUTE,
     /** From here on the person who asked is offered "Ask other people". */
     val offerOthersMs: Long = 5 * MINUTE,
-    /** After "ask others", the helper who was let go makes room for this long before they may accept again. */
-    val helperSetAsideMs: Long = 2 * MINUTE,
+    /**
+     * After "Ask other people", phones that had the SOS before go first for this long. An accept from the
+     * helper who was let go, or from a phone that only now turned up, waits until then. Shorter than
+     * [acceptReachMs], so nobody is told that they could not get through.
+     */
+    val othersFirstMs: Long = 45 * SECOND,
 
     /** An accept that cannot get through is given up after this long, so the helper can choose again. */
     val acceptReachMs: Long = 1 * MINUTE,
@@ -44,6 +48,8 @@ data class PlanConfig(
     val askMoreNormal: Int = 5,
     /** A phone that has not confirmed receiving the SOS by now makes way for another one. */
     val askReachMs: Long = 20 * SECOND,
+    /** Signals can be faked. One that is not a real connection by now no longer takes the turn of a connected phone. */
+    val askProveMs: Long = 6 * SECOND,
     /** ...and may be tried again after this long. It still has not been asked. */
     val askRetryMs: Long = 1 * MINUTE,
     /** Phones being reached at the same moment. Anyone can fake a signal, and there are only a few connections. */
@@ -140,6 +146,8 @@ data class PlanConfig(
     val personRefusedMs: Long = 24 * 60 * MINUTE,
     val personRequestsMax: Int = 20,
     val personRequestsPerMinute: Int = 10,
+    /** One connection is one phone, and a real phone asks for one person. */
+    val personRequestsPerConnection: Int = 2,
     val personFramesPerMinute: Int = 30,
     /** Connections used to learn names while "People nearby" is open. */
     val personNearbyLinks: Int = 4,
@@ -175,6 +183,8 @@ data class PlanConfig(
     val maxCodeRunsPerSos: Int = 30,
     /** ...and per helper, so that nobody uses up the next one's. */
     val maxCodeRunsPerHelper: Int = 6,
+    /** After that many, one more is allowed each time this has passed. */
+    val codeAgainAfterMs: Long = 1 * MINUTE,
 ) {
     companion object {
         private const val SECOND = 1_000L
