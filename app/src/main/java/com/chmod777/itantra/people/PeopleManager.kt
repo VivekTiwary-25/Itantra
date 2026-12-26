@@ -433,7 +433,7 @@ class PeopleManager(
         val fresh = contact(person, scanned, tagHex, handle != null && handle.peerSessionKey in realApps)
         if (known != null) {
             // A scan upgrades someone who was only tapped. Nothing ever downgrades, and the name stays the user's.
-            contacts.upsert(fresh.with(known.localName, if (scanned) TrustMethod.QR_VERIFIED else known.trustMethod, tagHex ?: known.blockTagHex, known.createdAtWallMs))
+            contacts.upsert(fresh.with(known.localName, if (scanned) TrustMethod.QR_VERIFIED else known.trustMethod, tagHex ?: known.blockTagHex, known.createdAtWallMs, known.realApp || fresh.realApp))
             exchangeTags(handle, person)
             undo = { contacts.upsert(known) }
             mutableAdded.value = AddedPerson(known.nodeId.toHex(), known.localName, scanned)
@@ -560,6 +560,12 @@ class PeopleManager(
             return
         }
         locked { if (session(handle.peerSessionKey) != null) realApps += handle.peerSessionKey }
+    }
+
+    /** A message that this contact wrote came straight from their own phone, over [sessionKey]. */
+    fun onHeardFrom(contact: TrustedContact, sessionKey: String) = locked {
+        if (sessionKey !in realApps) return@locked
+        contacts.byNodeId(contact.nodeId)?.takeIf { !it.realApp }?.let { contacts.upsert(it.with(realApp = true)) }
     }
 
     override fun onSessionOpened(handle: SessionHandle) {

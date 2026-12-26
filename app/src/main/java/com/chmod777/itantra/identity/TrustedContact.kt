@@ -12,10 +12,10 @@ class TrustedContact(
     val createdAtWallMs: Long,
     /** What recognises this person's phone after a reinstall, for a block or a changed key. Never shown. */
     val blockTagHex: String? = null,
-    /** Their app showed a good pass when they were added. */
+    /** Their app showed a good pass, when they were added or later over a direct connection. */
     val realApp: Boolean = false,
 ) {
-    fun with(localName: String = this.localName, trustMethod: TrustMethod = this.trustMethod, blockTagHex: String? = this.blockTagHex, createdAtWallMs: Long = this.createdAtWallMs) =
+    fun with(localName: String = this.localName, trustMethod: TrustMethod = this.trustMethod, blockTagHex: String? = this.blockTagHex, createdAtWallMs: Long = this.createdAtWallMs, realApp: Boolean = this.realApp) =
         TrustedContact(nodeId, localName, signingPublicKey, encryptionPublicKey, fingerprint, keyEpoch, trustMethod, createdAtWallMs, blockTagHex, realApp)
 
     override fun equals(other: Any?): Boolean = other is TrustedContact && nodeId.contentEquals(other.nodeId)

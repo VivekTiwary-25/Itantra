@@ -478,6 +478,24 @@ class PeopleManagerTest {
     }
 
     @Test
+    fun `a contact whose app gets its pass later is marked when they write directly`() = world { w ->
+        val asha = w.phone("Asha")
+        val ravi = w.phone("Ravi")
+        ravi.people.onScanned(asha.show())
+        w.run(1)
+        assertFalse(ravi.contact("Asha").realApp)
+        ravi.people.onHeardFrom(ravi.contact("Asha"), ravi.sessions().single().peerSessionKey)
+        assertFalse(ravi.contact("Asha").realApp)
+        w.unlink(ravi, asha)
+        asha.pass = ecKey().let { holder(it, issue(it)) }
+        w.link(ravi, asha)
+        w.run(2)
+        ravi.people.onHeardFrom(ravi.contact("Asha"), ravi.sessions().single().peerSessionKey)
+        assertTrue(ravi.contact("Asha").realApp)
+        assertEquals(TrustMethod.QR_VERIFIED, ravi.contact("Asha").trustMethod)
+    }
+
+    @Test
     fun `a real app is recognised on both sides and an app without a pass is not`() = world { w ->
         val asker = w.phone("Asker").also { p -> ecKey().let { p.pass = holder(it, issue(it)) } }
         val helper = w.phone("Helper")
