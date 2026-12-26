@@ -64,6 +64,7 @@ class DtnScenarioTest {
             while ((toA.isNotEmpty() || toB.isNotEmpty()) && guard++ < 10_000) {
                 toA.removeFirstOrNull()?.let { ea.handle(ProtocolFrame.decode(it, config)) }
                 toB.removeFirstOrNull()?.let { eb.handle(ProtocolFrame.decode(it, config)) }
+                while (ea.serveOne() || eb.serveOne()) Unit
             }
             // Collect delivered events emitted during this encounter.
             a.delivered.clear(); a.delivered += a.node.deliveredMessages()

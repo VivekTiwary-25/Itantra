@@ -1,5 +1,6 @@
 package com.chmod777.itantra.dtn
 
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.BundleAckFrame
 import com.chmod777.itantra.protocol.BundleFrame
@@ -9,10 +10,12 @@ import com.chmod777.itantra.protocol.InventoryFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.TombstoneFrame
+import com.chmod777.itantra.protocol.WantEntry
 import com.chmod777.itantra.protocol.WantFrame
 import com.chmod777.itantra.session.FrameSink
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import java.security.SecureRandom
+import kotlinx.coroutines.channels.Channel
 
 /**
  * Drives one encounter over one secure session (spec §24–§29):
@@ -29,7 +32,11 @@ class DtnEncounter(
 ) {
     private val budget = SessionBudget(peerSessionKey)
     private val peerPages = LinkedHashMap<Long, MutableList<BundleSummary>>()
-    private val inboundRounds = SlidingWindowLimiter(60_000, 12)
+    /** What the peer still waits for, oldest first. Asking again changes nothing. */
+    private val asked = LinkedHashMap<String, WantEntry>()
+    private val somethingAsked = Channel<Unit>(Channel.CONFLATED)
+    /** Twice what an honest phone sends, because rounds that were held up arrive close together. */
+    private val inboundRounds = SlidingWindowLimiter(60_000, (2 * 60_000 / config.minInventoryRoundIntervalMs).toInt())
     private var lastRoundStartMs = Long.MIN_VALUE / 2
     private var malformed = 0
 
@@ -67,14 +74,14 @@ class DtnEncounter(
                     mapOf("round" to frame.roundId, "summaries" to summaries.size, "wants" to plan.wants.size, "tombstones_tx" to plan.tombstones.size),
                 )
             }
-            is WantFrame -> for (want in frame.wants) {
-                val bundle = node.serveWant(want, budget) ?: continue
-                val started = clock.monotonicNs()
-                sink.sendFrame(bundle)
-                metrics.record(
-                    "dtn_bundle_tx",
-                    mapOf("mode" to want.mode.name, "bytes" to bundle.immutableBytes.size, "tokens" to bundle.relayState.copyTokens, "send_ns" to clock.monotonicNs() - started),
-                )
+            is WantFrame -> {
+                synchronized(asked) {
+                    for (want in frame.wants) {
+                        if (asked.size >= 2 * config.maxWantsPerEncounterRound) break
+                        asked.putIfAbsent(want.bundleId.toHex() + want.ciphertextHash.toHex(), want)
+                    }
+                }
+                somethingAsked.trySend(Unit)
             }
             is BundleFrame -> {
                 val result = node.ingest(frame, budget)
@@ -89,6 +96,30 @@ class DtnEncounter(
             }
             else -> return true
         }
+        return true
+    }
+
+    /**
+     * Hands over what the peer asked for, one message at a time, until cancelled. Runs beside [handle], because
+     * a full round takes more than a minute over Bluetooth, and an SOS that arrives or leaves meanwhile must not wait.
+     */
+    suspend fun serve(): Nothing {
+        while (true) {
+            while (serveOne()) Unit
+            somethingAsked.receive()
+        }
+    }
+
+    /** False when nothing is left to hand over. */
+    suspend fun serveOne(): Boolean {
+        val want = synchronized(asked) { asked.entries.firstOrNull()?.also { asked.remove(it.key) }?.value } ?: return false
+        val bundle = node.serveWant(want, budget) ?: return true
+        val started = clock.monotonicNs()
+        sink.sendFrame(bundle)
+        metrics.record(
+            "dtn_bundle_tx",
+            mapOf("mode" to want.mode.name, "bytes" to bundle.immutableBytes.size, "tokens" to bundle.relayState.copyTokens, "send_ns" to clock.monotonicNs() - started),
+        )
         return true
     }
 

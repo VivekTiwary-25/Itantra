@@ -173,6 +173,14 @@ class NetworkingCore(
                 secure.close()
             }
         }
+        val handingOver = launch {
+            try {
+                encounter.serve()
+            } catch (e: LinkClosedException) {
+                metrics.record("bundle_send_failed", mapOf("link" to handle.linkId, "cause" to e.message))
+                secure.close()
+            }
+        }
         suspend fun handleFrame(frame: ProtocolFrame) {
             if (frame.type.wire < FrameType.SOS_OFFER.wire) {
                 if (!encounter.handle(frame)) throw SessionTerminatedException("peer exceeded DTN limits")
@@ -210,6 +218,7 @@ class NetworkingCore(
         } finally {
             // The channel is not closed: the loop may be just about to wait on it.
             roundLoop.cancel()
+            handingOver.cancel()
             if (encounters[handle.peerSessionKey]?.handle === handle) {
                 encounters.remove(handle.peerSessionKey)
                 roundRequests.remove(handle.peerSessionKey)
