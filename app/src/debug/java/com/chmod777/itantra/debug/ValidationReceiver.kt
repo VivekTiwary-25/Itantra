@@ -14,6 +14,7 @@ import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.service.SoundPlayer
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.rules.ContactAlertSettings
@@ -155,6 +156,13 @@ class ValidationReceiver : BroadcastReceiver() {
             )
             "say_words" -> write(context, "queued", mapOf("ok" to ItantraNetwork.queueTrustedMessage(idOf(intent.getStringExtra("to")!!), intent.getStringExtra("text")!!, intent.getStringExtra("lang") ?: "en").isSuccess))
             "test_ring" -> AlertCenter.testRing()
+            "person_seen" -> onMain { AlertCenter.onPersonSeen(idOf(intent.getStringExtra("name")!!)) }
+            "hush" -> SoundPlayer.hushed = intent.getBooleanExtra("on", true)
+            "pretend_start" -> PretendPhone.start(context)
+            "pretend_say" -> PretendPhone.say(intent.getStringExtra("text")!!, intent.getStringExtra("lang") ?: "en")
+            "pretend_sos" -> PretendPhone.askForHelp()
+            "pretend_sos_end" -> PretendPhone.endSos()
+            "pretend_stop" -> PretendPhone.stop(context)
             "rename" -> NetworkingRuntime.renameSelf(intent.getStringExtra("name")!!)
             "sos_cancel" -> {
                 NetworkingRuntime.sos.cancelSos()

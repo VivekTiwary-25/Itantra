@@ -9,6 +9,7 @@ import com.chmod777.itantra.transport.TransportKind
 import com.chmod777.itantra.transport.ble.FragmentCodec
 import com.chmod777.itantra.transport.ble.FragmentReassembler
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +44,8 @@ class InMemoryPeerLink private constructor(
 
     var tamper: ((ByteArray) -> ByteArray?)? = null
     val sentFrames = mutableListOf<ByteArray>()
+    /** How long the radio needs for one frame. */
+    var msPerFrame = 0L
     val fragmentsSent = AtomicInteger()
     var rejectedFragments = 0
         private set
@@ -51,6 +54,7 @@ class InMemoryPeerLink private constructor(
 
     override suspend fun send(frame: ByteArray) {
         if (state != PeerLink.State.READY) throw LinkClosedException("link $linkId is $state")
+        if (msPerFrame > 0) delay(msPerFrame)
         synchronized(sentFrames) { sentFrames += frame }
         val fragments = FragmentCodec.fragment(frame, connectionSessionId, frameIds.getAndIncrement(), attPayloadBytes, config)
         fragments.forEach { fragment ->

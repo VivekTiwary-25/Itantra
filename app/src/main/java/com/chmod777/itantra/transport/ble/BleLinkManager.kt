@@ -77,6 +77,7 @@ class BleLinkManager(
     private val observations = ConcurrentHashMap<String, Observation>()
     private val links = ConcurrentHashMap<String, BleGattLinkCore>()
     private val linkedAddresses = ConcurrentHashMap<BleGattLinkCore, String>()
+    private val ending: MutableSet<BleGattLinkCore> = ConcurrentHashMap.newKeySet()
     private val connecting = ConcurrentHashMap.newKeySet<String>()
     /** Device addresses with a client attempt in flight: one GATT client per peer device, ever. */
     private val connectingAddresses = ConcurrentHashMap.newKeySet<String>()
@@ -245,13 +246,15 @@ class BleLinkManager(
         // the same device makes its server mix up both clients' frames.
         id in connecting || links.containsKey(id) || linkedAddresses.containsValue(address) || address in connectingAddresses
 
-    private fun openSlots(now: Long): List<LinkSlot> = links.map { (id, link) ->
+    /** A connection that is being ended is not counted, so it cannot be ended twice for two new ones. */
+    private fun openSlots(now: Long): List<LinkSlot> = links.filterValues { it !in ending }.map { (id, link) ->
         val sosPeer = observations[id]?.hit?.payload?.sosActive == true
         LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = now - link.readyAtNs / 1_000_000)
     } + connecting.filter { !links.containsKey(it) }.map { LinkSlot(it, sos = it in sosLinks, keep = true, openForMs = 0) }
 
     private fun drop(id: String, why: String) {
         val link = links[id] ?: return
+        if (!ending.add(link)) return
         metrics.record("link_dropped", mapOf("link" to link.linkId, "why" to why))
         lastVisitMs[id] = clock.elapsedMs()
         scope.launch { link.closeAndTell() }
@@ -331,6 +334,7 @@ class BleLinkManager(
         scope.launch {
             link.stateFlow.first { it == PeerLink.State.CLOSED || it == PeerLink.State.FAILED }
             links.remove(link.peerName, link)
+            ending -= link
             linkedAddresses.remove(link)
             nameIsFree(peerId)
             lastVisitMs[peerId] = clock.elapsedMs()

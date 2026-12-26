@@ -29,7 +29,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,7 +41,7 @@ import java.util.Collections
  * real DTN, probes and SOS. This proves protocol logic, not Android BLE behaviour.
  */
 class ThreeNodeIntegrationTest {
-    private val config = ProtocolConfig.DEFAULT.copy(minInventoryRoundIntervalMs = 50, noiseHandshakeTimeoutMs = 5_000)
+    private val config = ProtocolConfig.DEFAULT.copy(minInventoryRoundIntervalMs = 50, maxInboundRoundsPerMinute = 5_000, noiseHandshakeTimeoutMs = 5_000)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val clock = object : DtnClock {
@@ -58,6 +57,8 @@ class ThreeNodeIntegrationTest {
         val store = InMemoryDtnStore()
         val dtn = DtnNode(identity, contacts, store, clock, config)
         val delivered: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val troubles: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        private val log = MetricsSink { name, fields -> if ("cause" in fields || "reason" in fields) troubles += "$name ${fields["cause"] ?: fields["reason"]}" }
         lateinit var core: NetworkingCore
         val probes = ProbeService(clock, MetricsSink.NONE, config) { core.sessionHandles() }
         val sos = SosManager(
@@ -66,7 +67,7 @@ class ThreeNodeIntegrationTest {
         ).also { it.receiving = receiving }
 
         init {
-            core = NetworkingCore(scope, dtn, config, clock, MetricsSink.NONE, listOf(probes, sos), com.chmod777.itantra.crypto.NoiseStaticKey.generate(),
+            core = NetworkingCore(scope, dtn, config, clock, log, listOf(probes, sos), com.chmod777.itantra.crypto.NoiseStaticKey.generate(),
                 PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(receiving)), mayTalk)
             core.start()
             scope.launch { dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect { delivered += it.message.text } }
@@ -84,9 +85,12 @@ class ThreeNodeIntegrationTest {
         responder.core.attach(b)
     }
 
-    private suspend fun waitFor(what: String, timeoutMs: Long = 15_000, condition: () -> Boolean) {
-        withTimeout(timeoutMs) { while (!condition()) delay(20) }
-        assertTrue(what, condition())
+    private suspend fun waitFor(what: String, timeoutMs: Long = 15_000, have: () -> Any = { "" }, condition: () -> Boolean) {
+        val until = System.nanoTime() + timeoutMs * 1_000_000
+        while (!condition()) {
+            if (System.nanoTime() > until) throw AssertionError("waited in vain: $what ${have()}")
+            delay(20)
+        }
     }
 
     @After
@@ -112,6 +116,27 @@ class ThreeNodeIntegrationTest {
         assertTrue(b.dtn.deliveredMessages().isEmpty())
         delay(300)
         assertEquals(1, c.dtn.deliveredMessages().size)
+    }
+
+    @Test
+    fun anSosDoesNotWaitBehindMessagesThatAreHandedOver() = runBlocking<Unit> {
+        val helper = Node("H", ByteArray(8) { 1 }, SosReceiving.NORMAL)
+        val asker = Node("V", ByteArray(8) { 2 })
+        val far = Node("C", ByteArray(8) { 3 })
+        helper.trust(far)
+        repeat(60) { helper.dtn.createMessage(far.identity.nodeId, "message $it", "en") }
+        val (a, b) = InMemoryPeerLink.pair(helper.shortId, asker.shortId, config, attPayloadBytes = 500)
+        a.msPerFrame = 50
+        helper.core.attach(a)
+        asker.core.attach(b)
+        waitFor("session up") { helper.core.sessions.value.size == 1 && asker.core.sessions.value.size == 1 }
+        waitFor("the handing over has begun") { asker.dtn.storedBundles().size >= 2 }
+        asker.sos.startSos(null, "en")
+        val asked = System.nanoTime()
+        waitFor("the SOS arrives") { helper.sos.incomingOffers.value.isNotEmpty() }
+        assertTrue("it took ${(System.nanoTime() - asked) / 1_000_000} ms", System.nanoTime() - asked < 1_000_000_000)
+        assertTrue("messages still wait", asker.dtn.storedBundles().size < 40)
+        waitFor("all messages arrive afterwards", have = { "${asker.dtn.storedBundles().size} of ${helper.dtn.storedBundles().size}, ${helper.troubles} ${asker.troubles}" }) { asker.dtn.storedBundles().size == 60 }
     }
 
     @Test
