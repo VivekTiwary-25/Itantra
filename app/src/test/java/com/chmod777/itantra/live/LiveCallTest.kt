@@ -187,4 +187,13 @@ class LiveCallTest {
         assertEquals(LiveState.Idle, asha.call.state)
         assertTrue(air.isEmpty())
     }
+
+    @Test
+    fun `a sentence is spoken for twenty seconds, and after that only shown`() {
+        val call = LiveCall { "id" }
+        assertTrue(call.speaksAloud(0))
+        assertTrue(call.speaksAloud(20_000))
+        assertFalse(call.speaksAloud(20_001))
+        assertFalse(call.speaksAloud(5 * 60_000))
+    }
 }

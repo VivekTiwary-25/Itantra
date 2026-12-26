@@ -1,5 +1,6 @@
 package com.chmod777.itantra.ui.app
 
+import android.text.format.DateFormat
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +51,8 @@ internal fun LiveScreen(
     ended: LiveEnd?,
     /** Everything said since it opened, newest first. */
     said: List<UiMessage>,
+    /** Those that came too late to be spoken, and when they were said. */
+    late: Map<String, Long>,
     holdToTalk: Boolean,
     onHoldToTalk: (Boolean) -> Unit,
     speaking: Boolean,
@@ -75,7 +79,7 @@ internal fun LiveScreen(
             modifier = Modifier.padding(horizontal = 28.dp)
         )
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(said, key = { it.id }) { message -> Said(message) }
+            items(said, key = { it.id }) { message -> Said(message, late[message.id]) }
         }
         if (problem != null && open != null) WarningStrip(problem, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
         when (state) {
@@ -120,13 +124,17 @@ private fun endedLine(why: LiveEnd?, name: String) = when (why) {
 }
 
 @Composable
-private fun Said(message: UiMessage) {
+private fun Said(message: UiMessage, saidAtMs: Long?) {
     val mine = message.direction == Direction.OUTGOING
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
         Text(
             message.body, color = if (mine) Ink.onGold else Ink.text, fontSize = 17.sp, lineHeight = 24.sp,
             modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(18.dp)).background(if (mine) Ink.gold else Ink.surface).padding(horizontal = 14.dp, vertical = 10.dp)
         )
+        if (saidAtMs != null) {
+            val at = DateFormat.getTimeFormat(LocalContext.current).format(saidAtMs)
+            Text("Said at $at. It came late, so it was not spoken.", color = Ink.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
+        }
         message.delivery?.let { Text(it.tagText(), color = it.tagColor(), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp)) }
     }
 }

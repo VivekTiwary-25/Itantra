@@ -424,6 +424,21 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `phones that connect and say nothing do not hold up the next ones`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper", signalDbm = -80)
+        repeat(12) {
+            val id = "%016x".format(it + 1)
+            asker.silentPhones += id
+            asker.fakeSignals += NearbyPhone(id, -40, SosReceiving.NORMAL)
+        }
+        asker.sos.startSos(null, "en")
+        w.run(14)
+        assertEquals("before, each of them kept its turn for 20 seconds", 1, helper.offersFrom(asker))
+        assertEquals(1, asker.mine!!.askedCount)
+    }
+
+    @Test
     fun `after fifteen minutes it goes quiet but stays open, and the sender can ask loudly again`() = world { w ->
         val asker = w.phone("asker")
         val helper = w.phone("helper")

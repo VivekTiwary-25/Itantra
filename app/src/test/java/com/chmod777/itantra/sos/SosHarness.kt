@@ -19,6 +19,7 @@ import com.chmod777.itantra.session.SessionHandle
 import com.chmod777.itantra.testing.FakeClock
 import com.chmod777.itantra.testing.InMemoryTrustedContactStore
 import com.chmod777.itantra.transport.TransportKind
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -173,7 +174,19 @@ class SosWorld(
             NearbyPhone(it.shortId, it.signalDbm, it.receiving, signal.open, signal.help)
         }.filter { real -> fakeSignals.none { it.shortIdHex == real.shortIdHex } } + fakeSignals
 
+        /** Signals that connect when asked and then never say a word. The connection is ended after [ProtocolConfig]'s time for a greeting. */
+        private val greetingSince = mutableMapOf<String, Long>()
+        private fun meetSilentPhones(connectTo: Set<String>) {
+            for (id in connectTo) if (id in silentPhones && greetingSince.putIfAbsent(id, clock.elapsedMs()) == null) scope.launch {
+                delay(plan.helloMs)
+                fakeSignals.replaceAll { if (it.shortIdHex == id) it.copy(silentAtMs = clock.elapsedMs()) else it }
+                greetingSince -= id
+            }
+        }
+        val silentPhones = mutableSetOf<String>()
+
         override fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
+            meetSilentPhones(connectTo)
             wanted = connectTo
             kept = keep
             connect(connectTo)

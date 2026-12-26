@@ -29,7 +29,8 @@ import kotlinx.coroutines.flow.SharedFlow
 /** Observable DTN events for the product UI, TTS boundary and metrics. Never carries relay plaintext. */
 sealed interface DtnEvent {
     /** This phone is the authenticated end recipient. The only path that may trigger TTS. */
-    data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact, val liveIdHex: String? = null, val directPeer: String? = null) : DtnEvent
+    /** [ageMs] is how long the message has been on its way. Every phone adds its own share, so clocks that disagree do not matter. */
+    data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact, val liveIdHex: String? = null, val directPeer: String? = null, val ageMs: Long = 0) : DtnEvent
     /** Joining, leaving, or "still here". [directPeer] is the connection it came over, when it came from the writer's own phone. */
     data class LiveSignalled(val from: TrustedContact, val liveIdHex: String, val signal: LiveSignal, val directPeer: String?, val phoneHex: String? = null) : DtnEvent
     data class OutgoingStateChanged(val message: OutgoingMessage) : DtnEvent
@@ -250,7 +251,7 @@ class DtnNode(
         for (stored in store.allBundles()) {
             if (stored.origin != BundleOrigin.RELAY || stored.isExpired(clock) || store.tombstone(stored.bundle.bundleId) != null) continue
             if (crypto.matchDestination(identity, added, stored.bundle) == null) continue
-            ingestAsDestination(stored.bundle, directPeer = null) { status, tombstones ->
+            ingestAsDestination(stored.bundle, directPeer = null, ageMs = stored.age.effectiveAgeMs(clock)) { status, tombstones ->
                 IngestResult(BundleAckFrame(stored.bundle.bundleId, stored.bundle.ciphertextHash, status), tombstones)
             }
         }
@@ -320,7 +321,7 @@ class DtnNode(
         }
 
         return when (frame.mode) {
-            WantMode.DESTINATION -> ingestAsDestination(bundle, budget.peerSessionKey.takeIf { frame.relayState.hopCount == 0 }, ::ack)
+            WantMode.DESTINATION -> ingestAsDestination(bundle, budget.peerSessionKey.takeIf { frame.relayState.hopCount == 0 }, frame.relayState.accumulatedAgeMs, ::ack)
             WantMode.RELAY -> ingestAsRelay(bundle, frame, budget, storageKey, ::ack)
         }
     }
@@ -363,7 +364,7 @@ class DtnNode(
      * Recipient processing (spec §26 + audit #1/#3/#4). Seen/delivered state is
      * written only after every cryptographic and identity check succeeds.
      */
-    private fun ingestAsDestination(bundle: PrivateBundleV1, directPeer: String?, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
+    private fun ingestAsDestination(bundle: PrivateBundleV1, directPeer: String?, ageMs: Long, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
         val sender = crypto.matchDestination(identity, contacts.all(), bundle) ?: run {
             emit(DtnEvent.Rejected("destination tag does not match any trusted contact"))
             return ack(AckStatus.REJECTED, emptyList())
@@ -383,7 +384,7 @@ class DtnNode(
             when (opened) {
                 is OpenedPayload.Message -> {
                     val live = opened.message.live
-                    if (live == null || live.signal == LiveSignal.SAY) acceptMessage(opened, bundle, directPeer)
+                    if (live == null || live.signal == LiveSignal.SAY) acceptMessage(opened, bundle, directPeer, ageMs)
                     else emit(DtnEvent.LiveSignalled(opened.from, live.id.toHex(), live.signal, directPeer, live.phone?.toHex()))
                 }
                 is OpenedPayload.Receipt -> acceptReceipt(opened)
@@ -393,7 +394,7 @@ class DtnNode(
         return ack(AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT, listOf(tombstone))
     }
 
-    private fun acceptMessage(opened: OpenedPayload.Message, bundle: PrivateBundleV1, directPeer: String?) {
+    private fun acceptMessage(opened: OpenedPayload.Message, bundle: PrivateBundleV1, directPeer: String?, ageMs: Long) {
         val message = opened.message
         if (store.delivered(message.innerMessageId) != null) return // Show / speak once (spec §26 step 6–8).
         val delivered = DeliveredMessage(
@@ -410,7 +411,7 @@ class DtnNode(
         val receipt = crypto.createReceipt(identity, opened.from, message, clock.wallMs())
         store.putBundle(newLocalBundle(receipt.bundle, receipt.bundle.priority))
         markSeen(receipt.bundle)
-        emit(DtnEvent.MessageDelivered(delivered, opened.from, message.live?.id?.toHex(), directPeer))
+        emit(DtnEvent.MessageDelivered(delivered, opened.from, message.live?.id?.toHex(), directPeer, ageMs))
     }
 
     private fun acceptReceipt(opened: OpenedPayload.Receipt) {
