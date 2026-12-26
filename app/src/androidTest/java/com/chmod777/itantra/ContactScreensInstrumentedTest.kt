@@ -34,6 +34,7 @@ import com.chmod777.itantra.rules.ClockStyle
 import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.DayWindow
+import com.chmod777.itantra.rules.SetupProgress
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.ui.app.ContactPage
 import com.chmod777.itantra.ui.app.ContactSoundPage
@@ -41,6 +42,9 @@ import com.chmod777.itantra.ui.app.HoursRow
 import com.chmod777.itantra.ui.app.ITantraApp
 import com.chmod777.itantra.ui.app.ItantraTheme
 import com.chmod777.itantra.ui.app.Route
+import com.chmod777.itantra.ui.app.SetupDoneCard
+import com.chmod777.itantra.ui.app.SetupMemory
+import com.chmod777.itantra.ui.app.SetupRing
 import com.chmod777.itantra.ui.app.SwipeBack
 import com.chmod777.itantra.ui.app.TimeDialog
 import org.junit.Assert.assertEquals
@@ -185,5 +189,31 @@ class ContactScreensInstrumentedTest {
         AlertCenter.settings.setClockStyle(ClockStyle.H12)
         assertEquals(ClockStyle.H12, com.chmod777.itantra.service.AlertSettings(InstrumentationRegistry.getInstrumentation().targetContext).clockStyle.value)
         AlertCenter.settings.setClockStyle(before)
+    }
+
+    @Test
+    fun theSetupRingOpensSetupAndTheFinalCardCloses() {
+        var progress by mutableStateOf<SetupProgress?>(SetupProgress(66, SetupProgress.Color.AMBER))
+        var opened = 0
+        var seen = 0
+        screen.setContent { ItantraTheme { Column { progress?.let { SetupRing(it, { opened++ }); if (it.complete) SetupDoneCard({ seen++; progress = null }) } } } }
+        screen.onNodeWithContentDescription("Setup is 66 percent done").performClick()
+        assertEquals(1, opened)
+        screen.onNodeWithText("All setup requirements are complete").assertDoesNotExist()
+        screen.runOnIdle { progress = SetupProgress(100, SetupProgress.Color.GREEN) }
+        screen.onNodeWithText("All setup requirements are complete").assertIsDisplayed()
+        screen.onNodeWithContentDescription("Close").performClick()
+        screen.onNodeWithText("All setup requirements are complete").assertDoesNotExist()
+        assertEquals("closing it and leaving it are both seen", true, seen >= 1)
+    }
+
+    @Test
+    fun theFinalCardIsRememberedAsSeen() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val done = SetupProgress(100, SetupProgress.Color.GREEN)
+        SetupMemory(app).cardShows(SetupProgress(50, SetupProgress.Color.RED))
+        assertEquals(true, SetupMemory(app).cardShows(done))
+        SetupMemory(app).cardSeen()
+        assertEquals(false, SetupMemory(app).cardShows(done))
     }
 }

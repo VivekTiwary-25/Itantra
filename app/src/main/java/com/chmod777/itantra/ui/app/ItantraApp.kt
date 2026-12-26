@@ -9,6 +9,7 @@ import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SetupProgress
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.service.FullTestLog
 import com.chmod777.itantra.service.SoundPlayer
@@ -233,6 +234,14 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
     val stopped by Stopped.gap.collectAsState()
     // Looked at again each time the app comes to the front, which is where the user changes it.
     var totalSilence by remember { mutableStateOf(false) }
+    val setupMemory = remember { SetupMemory(context) }
+    var setup by remember { mutableStateOf<SetupProgress?>(null) }
+    fun lookAtSetup() {
+        val progress = SetupProgress.of(setupSteps(context))
+        val card = setupMemory.cardShows(progress)
+        setup = progress.takeIf { !it.complete || card }
+    }
+    LaunchedEffect(stack.last() == Route.Main) { if (stack.last() == Route.Main) lookAtSetup() }
 
     // Shaking is for when something is wrong, not when something is happening: never while a
     // take is being recorded or decoded, and never during an SOS.
@@ -349,6 +358,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
             if (event == Lifecycle.Event.ON_RESUME) {
                 AlertCenter.onScreen = here
                 totalSilence = SoundPlayer.totalSilence(context) && AlertCenter.wantsAlarms()
+                lookAtSetup()
             }
             if (event == Lifecycle.Event.ON_PAUSE) AlertCenter.onScreen = null
         }
@@ -438,6 +448,9 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     val dayed = if (android.text.format.DateUtils.isToday(gap.fromMs)) clock.format(gap.fromMs) else android.text.format.DateUtils.formatDateTime(context, gap.fromMs, android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_ABBREV_MONTH)
                     "This phone stopped iTantra in the background. Nothing could reach you from $dayed until ${clock.format(gap.untilMs)}."
                 },
+                setup = setup,
+                onSetup = { push(Route.Setup) },
+                onSetupDoneSeen = { setupMemory.cardSeen(); if (setup?.complete == true) setup = null },
                 onFixStopped = { Stopped.seen(); push(Route.Setup) },
                 onStoppedSeen = Stopped::seen,
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,

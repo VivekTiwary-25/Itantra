@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.MakerSettings
+import com.chmod777.itantra.rules.SetupStep
 import com.chmod777.itantra.service.SoundPlayer
 import com.chmod777.itantra.transport.BluetoothPermissions
 
@@ -59,6 +61,23 @@ internal fun canCoverTheScreen(context: Context) =
 
 private fun notificationsAllowed(context: Context) = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 private fun runsWithScreenOff(context: Context) = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+/** Every step this phone needs. Some of them only the user can confirm. */
+internal fun setupSteps(context: Context): List<SetupStep> {
+    val memory = SetupMemory(context)
+    fun unreadable(id: String) = memory.confirmed(id).let { SetupStep(id, needed = false, done = it, confirmed = it) }
+    return listOfNotNull(
+        SetupStep("bluetooth", needed = true, done = BluetoothPermissions.areGranted(context)),
+        SetupStep("notifications", needed = true, done = notificationsAllowed(context)),
+        SetupStep("screen off", needed = true, done = runsWithScreenOff(context)),
+        SetupStep("microphone", needed = false, done = has(context, Manifest.permission.RECORD_AUDIO)),
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) SetupStep("lock screen", needed = false, done = canCoverTheScreen(context)) else null,
+        if (autostartPage(context) != null) unreadable(AUTOSTART) else null,
+    ) + MakerSettings.guides(Build.MANUFACTURER).map { unreadable(it.title) }
+}
+
+internal const val AUTOSTART = "autostart"
+
 private fun has(context: Context, permission: String) = ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
 /**
@@ -112,12 +131,12 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
             // The maker's own list where it lets other apps open it. Everywhere else the nearest page, and the way from there.
             val autostart = remember { autostartPage(context) }
             if (autostart != null) {
-                Item("Start by itself", "This phone's maker has a list of apps that may start by themselves. Switch iTantra on in it.", done = null) {
+                Item("Start by itself", "This phone's maker has a list of apps that may start by themselves. Switch iTantra on in it.", done = null, confirmAs = AUTOSTART) {
                     runCatching { context.startActivity(autostart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { openAppSettings(context) }
                 }
             }
             remember { MakerSettings.guides(Build.MANUFACTURER) }.forEach { guide ->
-                Item(guide.title, "This phone may stop iTantra. Then nothing reaches you, not even an SOS.", done = null, steps = guide.steps) { openGuide(context, guide.start) }
+                Item(guide.title, "This phone may stop iTantra. Then nothing reaches you, not even an SOS.", done = null, steps = guide.steps, confirmAs = guide.title) { openGuide(context, guide.start) }
             }
             if (remember(checks) { SoundPlayer.totalSilence(context) }) {
                 WarningStrip("This phone is in total silence. Android blocks even alarms now, so an SOS alarm cannot ring.", Modifier.padding(vertical = 8.dp))
@@ -130,7 +149,9 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
 
 /** [done] is null for a setting that Android lets nobody read. */
 @Composable
-private fun Item(title: String, why: String, done: Boolean?, steps: List<String> = emptyList(), onAllow: () -> Unit) {
+private fun Item(title: String, why: String, done: Boolean?, steps: List<String> = emptyList(), confirmAs: String? = null, onAllow: () -> Unit) {
+    val memory = SetupMemory(LocalContext.current)
+    var confirmed by remember(confirmAs) { mutableStateOf(confirmAs != null && memory.confirmed(confirmAs)) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -148,7 +169,13 @@ private fun Item(title: String, why: String, done: Boolean?, steps: List<String>
             steps.forEachIndexed { index, step ->
                 Text("${index + 1}. $step", color = Ink.body, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 6.dp))
             }
-            if (steps.isNotEmpty()) Text("iTantra cannot see whether this is done.", color = Ink.quiet, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            if (confirmAs != null) {
+                Text(if (confirmed) "You said that this is done. iTantra cannot see it." else "iTantra cannot see whether this is done.", color = Ink.quiet, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                Text(
+                    if (confirmed) "NOT DONE AFTER ALL" else "I HAVE DONE THIS", color = if (confirmed) Ink.muted else Ink.gold, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { confirmed = !confirmed; memory.confirm(confirmAs, confirmed) }.padding(vertical = 12.dp)
+                )
+            }
         }
         Spacer(Modifier.width(14.dp))
         Text(

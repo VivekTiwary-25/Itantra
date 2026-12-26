@@ -1,6 +1,7 @@
 package com.chmod777.itantra.ui.app
 
 import com.chmod777.itantra.rules.RadioStatus
+import com.chmod777.itantra.rules.SetupProgress
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -108,6 +109,10 @@ internal fun HomeScreen(
     totalSilence: Boolean = false,
     /** The phone had stopped iTantra. What Home says about it, or null. */
     stoppedLine: String? = null,
+    /** Null once everything is set up and that has been said. */
+    setup: SetupProgress? = null,
+    onSetup: () -> Unit = {},
+    onSetupDoneSeen: () -> Unit = {},
     onFixStopped: () -> Unit = {},
     onStoppedSeen: () -> Unit = {},
     /** Long-press on the wordmark. Null in a release build, where there is nothing to open. */
@@ -143,6 +148,7 @@ internal fun HomeScreen(
         ) {
             BrandTitle(onLongPress = onDeveloper)
             Spacer(Modifier.weight(1f))
+            if (setup != null) SetupRing(setup, onSetup)
             // Your code, your name and your contacts live behind this; it is the only way in,
             // now that the long-press belongs to the developer screen.
             Box(
@@ -214,6 +220,10 @@ internal fun HomeScreen(
         }
         Spacer(Modifier.weight(1f))
 
+        if (setup?.complete == true) {
+            SetupDoneCard(onSetupDoneSeen)
+            Spacer(Modifier.height(14.dp))
+        }
         if (incomingSosCount > 0) {
             IncomingSosStrip(count = incomingSosCount, onClick = onOpenIncomingSos)
             Spacer(Modifier.height(14.dp))
