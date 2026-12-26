@@ -500,7 +500,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 val sos = outgoingSos
                 if (sos == null) {
                     LaunchedEffect(Unit) { resetToMain() }
-                } else if (!sos.someoneIsComing) {
+                } else if (!sos.hasHelper) {
                     SosAskingScreen(
                         state = sos,
                         radio = radio,
@@ -520,7 +520,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     )
                 } else {
                     SosChatScreen(
-                        title = if (sos.help == HelpState.HERE) "Your helper is here" else "Someone is coming",
+                        title = if (sos.help == HelpState.HERE) "Your helper is here" else if (sos.someoneIsComing) "Someone is coming" else "Asking others too",
                         trust = sos.trust,
                         shortAuthString = sos.shortAuthString,
                         lines = sos.chat,

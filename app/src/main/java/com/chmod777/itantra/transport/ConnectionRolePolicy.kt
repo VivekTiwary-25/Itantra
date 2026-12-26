@@ -41,10 +41,10 @@ class ConnectionRolePolicy(private val config: ProtocolConfig) {
 
     /**
      * Which of two READY links with the same short ID to keep.
+     * - Before the handshake: both stay. A short ID is public, so the newer link may be a stranger's.
      * - Both phones dialled each other at the same moment: keep the link whose initiator has the
      *   smaller short ID. Both sides reach the same answer.
-     * - Otherwise the peer opened a new link because the older one is dead on its side, or a
-     *   stranger uses its short ID. Only the handshake on the newer link can tell which.
+     * - Otherwise the peer opened a new link because the older one is dead on its side.
      */
     fun onDuplicate(
         localShortId: ByteArray,
@@ -53,8 +53,11 @@ class ConnectionRolePolicy(private val config: ProtocolConfig) {
         existingReadyAtNs: Long,
         newerRole: LinkRole,
         newerReadyAtNs: Long,
+        /** The handshake on the newer link showed that it is the same phone. */
+        proven: Boolean = false,
     ): Duplicate = when {
-        newerRole == existingRole || (newerReadyAtNs - existingReadyAtNs) / 1_000_000 > config.duplicateLinkWindowMs -> Duplicate.WAIT_FOR_PROOF
+        !proven -> Duplicate.WAIT_FOR_PROOF
+        newerRole == existingRole || (newerReadyAtNs - existingReadyAtNs) / 1_000_000 > config.duplicateLinkWindowMs -> Duplicate.KEEP_NEWER
         newerRole == preferredLocalRole(localShortId, peerShortId) -> Duplicate.KEEP_NEWER
         else -> Duplicate.KEEP_OLDER
     }

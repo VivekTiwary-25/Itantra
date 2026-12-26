@@ -87,6 +87,7 @@ class SosWorld(
         override val peerSessionKey = peer.sessionKey
         override val transportKind = TransportKind.IN_MEMORY_TEST
         override val peerShortIdHex = peer.shortId
+        override val sourceKey = "device-${peer.name}"
         override val capabilities = PeerCapabilities(ProtocolConfig.DEFAULT.protocolMajor, PeerCapabilities.flagsFor(peer.receiving))
         override val openedAtNs = 0L
         override val negotiatedMtu: Int? = null
