@@ -29,8 +29,9 @@ import java.security.MessageDigest
 
 /** This phone's own SOS. Every method is called while holding the shared lock. */
 internal class AskerSide(private val s: SosShared) {
-    private class Asked(val receiving: SosReceiving, val sinceMs: Long) {
+    private class Asked(val receiving: SosReceiving, val sinceMs: Long, val counts: Boolean = true) {
         var sessionKey: String? = null
+        var offeredAtMs = 0L
         var confirmed = false
     }
 
@@ -65,8 +66,15 @@ internal class AskerSide(private val s: SosShared) {
         var code: CodeExchange? = null
         var codeRuns = 0
         val codeRunsBy = HashMap<String, Int>()
-        /** Helpers the user let go to ask others, and until when they may not accept again. */
-        val setAside = HashMap<String, Long>()
+        var lastCodeAtMs = 0L
+        /** How long each phone has been the helper before. */
+        val heldMs = HashMap<String, Long>()
+        /** Somebody was coming a moment ago. */
+        var covered = false
+        /** After "Ask other people": who is taken at once, and until when everyone else has to wait. */
+        var goFirst = emptySet<String>()
+        var othersFirstUntilMs = 0L
+        val acceptsWaiting = LinkedHashMap<String, ByteArray>()
 
         val chat = ArrayList<SosChatLine>()
         var chatSequence = 0L
@@ -137,7 +145,8 @@ internal class AskerSide(private val s: SosShared) {
     fun askLoudlyAgain() {
         val own = incident ?: return
         if (own.promise?.stateAt(s.now) == HelperPromise.State.COMING) {
-            own.helperKey?.let { own.setAside[it] = s.now + s.plan.helperSetAsideMs }
+            own.goFirst = own.receivedSessions - setOfNotNull(own.helperKey)
+            own.othersFirstUntilMs = s.now + s.plan.othersFirstMs
             release(own)
         }
         own.round = (own.round + 1).coerceAtMost(SosOfferFrame.MAX_ROUND)
@@ -196,10 +205,11 @@ internal class AskerSide(private val s: SosShared) {
         return targets - linked
     }
 
-    /** The helper, and phones that are just being given the SOS. */
+    /** The helper, and phones that are just being given the SOS. A silent phone does not hold its place for long. */
     fun keeps(): Set<String> {
         val own = incident ?: return emptySet()
-        return own.asked.filter { !it.value.confirmed && it.value.sessionKey != null }.keys + listOfNotNull(own.helperShortId)
+        val justAsked = own.asked.filter { !it.value.confirmed && it.value.sessionKey != null && s.now - it.value.offeredAtMs < s.plan.sosVisitMs }
+        return justAsked.keys.take(s.plan.linksForSosNearby).toSet() + listOfNotNull(own.helperShortId)
     }
 
     // ------------------------------------------------------------------ time
@@ -207,10 +217,20 @@ internal class AskerSide(private val s: SosShared) {
     fun tick() {
         val own = incident ?: return
         val now = s.now
-        when (own.promise?.stateAt(now)) {
-            HelperPromise.State.COMING, HelperPromise.State.ARRIVED -> return publish()
-            HelperPromise.State.RELEASED -> release(own)
-            HelperPromise.State.OUT_OF_CONTACT, null -> Unit
+        if (own.promise?.stateAt(now) == HelperPromise.State.RELEASED) release(own)
+        if (own.acceptsWaiting.isNotEmpty() && now >= own.othersFirstUntilMs && isFree(own)) {
+            own.acceptsWaiting.entries.firstNotNullOfOrNull { (key, secret) -> s.session(key)?.let { it to secret } }?.let { (handle, secret) -> take(own, handle, secret) }
+            own.acceptsWaiting.clear()
+        }
+        // It could not be started before, because there had been too many.
+        if (own.code == null) own.helperKey?.let(s::session)?.let { startCode(own, it) }
+        if (!isFree(own)) {
+            own.covered = true
+            return publish()
+        }
+        if (own.covered) {
+            own.covered = false
+            own.askingSinceMs = now
         }
         if (now - own.askingSinceMs < s.plan.sosAskingMs) ask(own, now)
         publish()
@@ -225,17 +245,22 @@ internal class AskerSide(private val s: SosShared) {
         }
         val sessions = s.radio.sessions()
         val heard = s.radio.nearby()
-        val candidates = heard.map { AskCandidate(it.shortIdHex, it.receiving, it.sosOpen, it.signalDbm) } +
-            sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
-                .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null) }
+        val byId = sessions.associateBy { it.peerShortIdHex }
+        val candidates = heard.map {
+            // What a connected phone said itself counts. A signal in its name may be fake: it can add to that, not take away.
+            val said = byId[it.shortIdHex]?.capabilities?.receiving
+            if (said == null) AskCandidate(it.shortIdHex, it.receiving, it.sosOpen, it.signalDbm)
+            else AskCandidate(it.shortIdHex, maxOf(said, it.receiving), hasOwnSos = false, it.signalDbm, connected = true, doubtful = it.sosOpen || it.receiving < said)
+        } + sessions.filter { session -> heard.none { it.shortIdHex == session.peerShortIdHex } }
+            .map { AskCandidate(it.peerShortIdHex, it.capabilities.receiving, hasOwnSos = false, signalDbm = null, connected = true) }
         val declinedIds = sessions.filter { it.peerSessionKey in own.declined }.map { it.peerShortIdHex }
         val skip = own.asked.keys + declinedIds + own.retryAt.keys + listOfNotNull(own.helperShortId)
-        val normalAsked = own.asked.values.count { it.receiving == SosReceiving.NORMAL }
+        val normal = own.asked.values.filter { it.receiving == SosReceiving.NORMAL && it.counts }
+        val real = normal.count { it.confirmed || it.sessionKey != null || now - it.sinceMs < s.plan.askProveMs }
         // Phones that are connected already cost nothing. For the others there are only a few places.
-        val linked = sessions.map { it.peerShortIdHex }.toSet()
-        val (here, away) = schedule.next(now - own.roundAtMs, candidates, skip, normalAsked).partition { it.key in linked }
-        val places = (s.plan.askAtOnce - own.asked.count { !it.value.confirmed && it.key !in linked }).coerceAtLeast(0)
-        (here + schedule.mix(away).take(places)).forEach { own.asked[it.key] = Asked(it.receiving, now) }
+        val (here, away) = schedule.next(now - own.roundAtMs, candidates, skip, normal.size, real).partition { it.connected }
+        val places = (s.plan.askAtOnce - own.asked.count { !it.value.confirmed && it.key !in byId }).coerceAtLeast(0)
+        (here + schedule.mix(away).take(places)).forEach { own.asked[it.key] = Asked(it.receiving, now, counts = !it.doubtful) }
         own.asked.forEach { (shortId, asked) ->
             if (asked.sessionKey == null) sessions.firstOrNull { it.peerShortIdHex == shortId }?.let { offer(own, asked, it) }
         }
@@ -250,6 +275,7 @@ internal class AskerSide(private val s: SosShared) {
         val offer = SosOfferFrame(own.id, own.round, own.words.language, age, own.publicKey, signature)
         if (s.post(session.peerSessionKey, offer, wordsFrame(own), SosStateFrame(own.id, help(own)))) {
             asked.sessionKey = session.peerSessionKey
+            asked.offeredAtMs = s.now
             own.askedSessions += session.peerSessionKey
             s.metrics.record("sos_offer_tx", mapOf("link" to session.linkId))
         }
@@ -257,18 +283,26 @@ internal class AskerSide(private val s: SosShared) {
 
     // -------------------------------------------------------------- the helper
 
+    /** Nobody is coming, or whoever is has been out of contact or on the way for too long. The next accept is taken. */
+    private fun isFree(own: Incident) = when (own.promise?.stateAt(s.now)) {
+        HelperPromise.State.COMING, HelperPromise.State.ARRIVED -> false
+        else -> true
+    }
+
     private fun take(own: Incident, handle: SessionHandle, secret: ByteArray) {
         val key = handle.peerSessionKey
         val again = own.helperKey == key
+        if (!again) countTime(own)
         own.helperKey = key
         own.helperShortId = handle.peerShortIdHex
         own.helperSecret = secret
         if (!again) {
-            own.promise = HelperPromise(s.plan, s.now)
+            own.promise = HelperPromise(s.plan, s.now, own.heldMs[key] ?: 0)
             own.trust = SosTrustState.ENCRYPTED_UNVERIFIED
             own.code = null
             // A new helper gets the conversation from here on, not what was said to someone else.
             own.chatFrom[key] = own.chatSequence
+            own.acceptsWaiting.clear()
             s.events.tryEmit(SosEvent.HelperAccepted(own.hex))
         }
         save(own)
@@ -298,8 +332,14 @@ internal class AskerSide(private val s: SosShared) {
         if (newConnection || own.code == null) startCode(own, handle)
     }
 
+    private fun countTime(own: Incident) {
+        own.promise?.let { own.heldMs[own.helperKey ?: return] = s.now - it.acceptedAtMs }
+    }
+
     private fun release(own: Incident) {
         val key = own.helperKey
+        countTime(own)
+        own.covered = false
         own.helperKey = null
         own.helperShortId = null
         own.helperSecret = null
@@ -314,7 +354,11 @@ internal class AskerSide(private val s: SosShared) {
 
     private fun startCode(own: Incident, handle: SessionHandle) {
         val runs = own.codeRunsBy[handle.peerSessionKey] ?: 0
-        if (own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED || own.codeRuns >= s.plan.maxCodeRunsPerSos || runs >= s.plan.maxCodeRunsPerHelper) return
+        // Every run is one blind guess for someone in the middle. After too many there is one a minute, so a
+        // stranger who used them all up cannot take the code away from the real helper.
+        val many = own.codeRuns >= s.plan.maxCodeRunsPerSos || runs >= s.plan.maxCodeRunsPerHelper
+        if (own.trust == SosTrustState.NEARBY_DEVICE_VERIFIED || many && s.now - own.lastCodeAtMs < s.plan.codeAgainAfterMs) return
+        own.lastCodeAtMs = s.now
         own.codeRuns++
         own.codeRunsBy[handle.peerSessionKey] = runs + 1
         val exchange = CodeExchange.forAsker(handle.handshakeHash, own.id)
@@ -342,20 +386,26 @@ internal class AskerSide(private val s: SosShared) {
             is SosAcceptFrame -> {
                 confirmReceived(own, key)
                 own.declined -= key
-                // The first accept wins. If that helper is out of contact, whoever accepts now takes over.
-                val free = own.helperKey == null || own.promise?.stateAt(s.now) == HelperPromise.State.OUT_OF_CONTACT
-                val aside = !fromHelper && (own.setAside[key] ?: 0) > s.now
-                if ((free && !aside) || fromHelper) take(own, handle, frame.resumeSecret) else s.post(key, SosStateFrame(own.id, help(own)))
+                // The first accept wins. If that helper is out of contact or late, whoever accepts now takes over.
+                val wait = s.now < own.othersFirstUntilMs && key !in own.goFirst
+                when {
+                    fromHelper || isFree(own) && !wait -> take(own, handle, frame.resumeSecret)
+                    isFree(own) && own.acceptsWaiting.size < MAX_WAITING -> own.acceptsWaiting[key] = frame.resumeSecret
+                    else -> s.post(key, SosStateFrame(own.id, help(own)))
+                }
                 s.metrics.record("sos_accept_rx", mapOf("taken" to (own.helperKey == key)))
             }
             is SosSimpleFrame -> when (frame.type) {
-                FrameType.SOS_DECLINE -> own.declined += key
+                FrameType.SOS_DECLINE -> {
+                    own.declined += key
+                    own.acceptsWaiting -= key
+                }
                 FrameType.SOS_GOING -> if (fromHelper) own.promise?.renewed(s.now)
                 // A helper who leaves only releases themselves.
                 FrameType.SOS_END -> if (fromHelper) {
                     own.declined += key
                     release(own)
-                }
+                } else own.acceptsWaiting -= key
                 else -> Unit
             }
             is SosSyncFrame -> {
@@ -421,7 +471,7 @@ internal class AskerSide(private val s: SosShared) {
     private fun help(own: Incident): HelpState = when (own.promise?.stateAt(s.now)) {
         null, HelperPromise.State.RELEASED -> HelpState.NOBODY
         HelperPromise.State.COMING -> HelpState.COMING
-        HelperPromise.State.OUT_OF_CONTACT -> HelpState.OUT_OF_CONTACT
+        HelperPromise.State.OUT_OF_CONTACT, HelperPromise.State.LATE -> HelpState.OUT_OF_CONTACT
         HelperPromise.State.ARRIVED -> HelpState.HERE
     }
 
@@ -480,6 +530,7 @@ internal class AskerSide(private val s: SosShared) {
 
     private companion object {
         const val MAX_ENDED = 200
+        const val MAX_WAITING = 20
         /** Stands in for a helper whose connection did not survive a restart. Never a real key. */
         const val GONE = "gone"
     }

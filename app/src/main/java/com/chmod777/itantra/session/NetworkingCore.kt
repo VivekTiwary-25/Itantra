@@ -1,7 +1,6 @@
 package com.chmod777.itantra.session
 
 import com.chmod777.itantra.crypto.NoiseStaticKey
-import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.dtn.DtnEncounter
 import com.chmod777.itantra.dtn.DtnEvent
@@ -83,7 +82,8 @@ class NetworkingCore(
 ) {
     @Volatile var localCapabilities: PeerCapabilities = capabilities
     private val handshakeLimiter = SlidingWindowLimiter(60_000, config.noiseHandshakesPerPeerPerMinute)
-    private val encounters = ConcurrentHashMap<String, Pair<SessionHandle, DtnEncounter>>()
+    private data class Running(val handle: SessionHandle, val encounter: DtnEncounter, val link: PeerLink)
+    private val encounters = ConcurrentHashMap<String, Running>()
     private val roundRequests = ConcurrentHashMap<String, Channel<Unit>>()
     private val mutableSessions = MutableStateFlow<List<SessionInfo>>(emptyList())
     val sessions: StateFlow<List<SessionInfo>> = mutableSessions
@@ -98,14 +98,13 @@ class NetworkingCore(
         }
     }
 
-    fun session(peerSessionKey: String): SessionHandle? = encounters[peerSessionKey]?.first
-    fun sessionHandles(): List<SessionHandle> = encounters.values.map { it.first }
+    fun session(peerSessionKey: String): SessionHandle? = encounters[peerSessionKey]?.handle
+    fun sessionHandles(): List<SessionHandle> = encounters.values.map { it.handle }
 
     /** Takes ownership of a READY link. Returns immediately; the session runs in [scope]. */
     fun attach(link: PeerLink): Job = scope.launch {
-        val peerKey = link.peerSessionId.toHex()
         val linkFields = mapOf("link" to link.linkId, "transport" to link.transportKind.label, "role" to link.role.name)
-        if (!handshakeLimiter.tryAcquire(peerKey, clock.elapsedMs())) {
+        if (!handshakeLimiter.tryAcquire(link.sourceKey, clock.elapsedMs())) {
             metrics.record("noise_rate_limited", linkFields)
             link.close()
             return@launch
@@ -127,7 +126,7 @@ class NetworkingCore(
             override val peerSessionKey = secure.peerSessionKey
             override val linkId = secure.link.linkId
             override val transportKind = secure.link.transportKind
-            override val peerShortIdHex = secure.link.peerSessionId.toHex()
+            override val peerShortIdHex get() = secure.link.peerName
             override val capabilities = secure.peerCapabilities
             override val handshakeHash get() = secure.handshakeHash
             override val openedAtNs = clock.monotonicNs()
@@ -137,8 +136,13 @@ class NetworkingCore(
             override suspend fun close() = secure.close()
         }
         val encounter = DtnEncounter(dtn, handle, handle.peerSessionKey, config, clock, metrics)
-        encounters[handle.peerSessionKey]?.first?.close() // Same peer session reconnected: keep the newest.
-        encounters[handle.peerSessionKey] = handle to encounter
+        // The same phone on a new connection: keep the newest, and end what hung on the old one before the new one starts.
+        encounters.remove(handle.peerSessionKey)?.let { old ->
+            secure.link.replaces(old.link)
+            features.forEach { it.onSessionClosed(old.handle) }
+            old.handle.close()
+        }
+        encounters[handle.peerSessionKey] = Running(handle, encounter, secure.link)
         val rounds = Channel<Unit>(Channel.CONFLATED).also { roundRequests[handle.peerSessionKey] = it }
         publishSessions(handle.peerSessionKey, secure.handshakeDurationNs)
         features.forEach { it.onSessionOpened(handle) }
@@ -179,7 +183,7 @@ class NetworkingCore(
         } finally {
             // The channel is not closed: the loop may be just about to wait on it.
             roundLoop.cancel()
-            if (encounters[handle.peerSessionKey]?.first === handle) {
+            if (encounters[handle.peerSessionKey]?.handle === handle) {
                 encounters.remove(handle.peerSessionKey)
                 roundRequests.remove(handle.peerSessionKey)
                 handshakeNs.remove(handle.peerSessionKey)

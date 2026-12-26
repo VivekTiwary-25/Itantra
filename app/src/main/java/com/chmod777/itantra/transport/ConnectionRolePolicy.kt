@@ -40,24 +40,26 @@ class ConnectionRolePolicy(private val config: ProtocolConfig) {
         if (compareUnsigned(localShortId, peerShortId) < 0) LinkRole.INITIATOR else LinkRole.RESPONDER
 
     /**
-     * Which of two READY links to the same peer to keep (true = keep the newer one).
-     * - Same role twice: the peer opened a new client session, so the older one is stale.
-     * - READY further apart than [ProtocolConfig.duplicateLinkWindowMs]: not a collision. The
-     *   peer only dials when it holds no link to us, so the older link is dead on its side.
-     * - Otherwise a genuine collision: keep the link whose initiator has the smaller short ID.
+     * Which of two READY links with the same short ID to keep.
+     * - Both phones dialled each other at the same moment: keep the link whose initiator has the
+     *   smaller short ID. Both sides reach the same answer.
+     * - Otherwise the peer opened a new link because the older one is dead on its side, or a
+     *   stranger uses its short ID. Only the handshake on the newer link can tell which.
      */
-    fun keepNewerDuplicate(
+    fun onDuplicate(
         localShortId: ByteArray,
         peerShortId: ByteArray,
         existingRole: LinkRole,
         existingReadyAtNs: Long,
         newerRole: LinkRole,
         newerReadyAtNs: Long,
-    ): Boolean = when {
-        newerRole == existingRole -> true
-        (newerReadyAtNs - existingReadyAtNs) / 1_000_000 > config.duplicateLinkWindowMs -> true
-        else -> newerRole == preferredLocalRole(localShortId, peerShortId)
+    ): Duplicate = when {
+        newerRole == existingRole || (newerReadyAtNs - existingReadyAtNs) / 1_000_000 > config.duplicateLinkWindowMs -> Duplicate.WAIT_FOR_PROOF
+        newerRole == preferredLocalRole(localShortId, peerShortId) -> Duplicate.KEEP_NEWER
+        else -> Duplicate.KEEP_OLDER
     }
+
+    enum class Duplicate { KEEP_OLDER, KEEP_NEWER, WAIT_FOR_PROOF }
 }
 
 /**

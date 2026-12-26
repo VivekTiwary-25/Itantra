@@ -134,6 +134,7 @@ internal fun SosAskingScreen(
                 when {
                     radio == RadioStatus.WAITING_FOR_BLUETOOTH -> "Bluetooth is off. Switch it on and your SOS goes out by itself."
                     radio != RadioStatus.ON -> "iTantra may not use Bluetooth yet."
+                    state.helper == HelperPromise.State.LATE -> "Your helper is taking very long. Asking others too."
                     state.help == HelpState.OUT_OF_CONTACT -> "Your helper is out of contact. Asking others too."
                     state.quiet -> "Phones that come near can still see it."
                     else -> "Nobody has answered yet. It keeps asking."
@@ -603,7 +604,7 @@ private fun OfferCard(offer: IncomingSos, onAccept: () -> Unit, onDecline: () ->
                 null -> "Out of range now"
             } + " · " + when (offer.help) {
                 HelpState.NOBODY -> "nobody is coming yet"
-                HelpState.OUT_OF_CONTACT -> "their helper is out of contact"
+                HelpState.OUT_OF_CONTACT -> "their helper may not make it"
                 HelpState.COMING -> if (active) "you are on the way" else "someone is coming"
                 HelpState.HERE -> if (active) "you are there" else "someone is there"
             },
