@@ -7,13 +7,16 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 
 class SpeechRecognizerManager(private val context: Context) {
 
-    // Languages served by IndicConformer (NeMo CTC). English stays on Whisper tiny.en.
+    // Languages served by IndicConformer. English stays on Whisper tiny.en.
     private val indicConformerLanguages = setOf("hi", "gu", "mr", "ta", "te", "or", "bn", "kn", "ml")
+
+    private val ctcLanguages = setOf("kn")
 
     private val indicConformerDir = File(context.filesDir, INDIC_CONFORMER_DIR_NAME)
 
@@ -28,22 +31,37 @@ class SpeechRecognizerManager(private val context: Context) {
         else -> ""
     }
 
-    /** The three files one IndicConformer language needs: its wrapper, its vocabulary, the shared weights. */
-    private fun indicConformerFiles(language: String): List<File> = listOf(
-        File(indicConformerDir, "$language.onnx"),
-        File(indicConformerDir, "languages/$language/tokens.txt"),
-        File(indicConformerDir, "shared/encoder.weights.bin"),
-    )
+    /** What one IndicConformer language needs: a vocabulary, the shared weights, and the parts of one of the two decoders. */
+    private class IndicFiles(val tokens: File, val weights: File, val parts: List<File>, val transducer: Boolean) {
+        val all get() = parts + tokens + weights
+        val complete get() = all.all { it.isFile }
+    }
 
     /**
-     * True when the files for [language] are on the phone. English is inside the APK, so always
-     * true; an IndicConformer language is false when its files were never pushed or were deleted
-     * (an uninstall wipes them). Lets the app tell "no model" apart from "heard nothing".
+     * RNN-T where it was measured to be better than CTC on the same recordings, which is every language
+     * but Kannada. CTC also serves a phone that still has only the older files.
+     */
+    private fun indicConformerFiles(language: String): IndicFiles {
+        val tokens = File(indicConformerDir, "languages/$language/tokens.txt")
+        val weights = File(indicConformerDir, "shared/encoder.weights.bin")
+        val ctc = IndicFiles(tokens, weights, listOf(File(indicConformerDir, "$language.onnx")), transducer = false)
+        if (language in ctcLanguages) return ctc
+        val parts = listOf("rnnt-encoder.onnx", "rnnt-decoder.int8.onnx", "$language-joiner.int8.onnx").map { File(indicConformerDir, it) }
+        return IndicFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
+    }
+
+    private val whisperFiles = listOf("tiny.en-encoder.int8.onnx", "tiny.en-decoder.int8.onnx", "tiny.en-tokens.txt")
+    /** The engine ends the whole app when a file is missing, so it is never asked to try. */
+    private val hasWhisper by lazy { context.assets.list("").orEmpty().toSet().containsAll(whisperFiles) }
+
+    /**
+     * True when the files for [language] are on the phone. An IndicConformer language is false until
+     * its files are unpacked. Lets the app tell "no model" apart from "heard nothing".
      */
     fun hasModel(language: String): Boolean = when (modelKeyFor(language)) {
         "" -> false
-        "en" -> true
-        else -> indicConformerFiles(language).all { it.isFile }
+        "en" -> hasWhisper
+        else -> indicConformerFiles(language).complete
     }
 
     private fun getRecognizer(language: String): OfflineRecognizer? {
@@ -67,6 +85,10 @@ class SpeechRecognizerManager(private val context: Context) {
         // by absolute path (no assetManager), so the 650 MB weights never pass through the APK.
         var assetManager: android.content.res.AssetManager? = context.assets
         val modelConfig = if (modelKey == "en") {
+            if (!hasWhisper) {
+                Log.e(PERF_TAG, "this build has no English speech model")
+                return null
+            }
             OfflineModelConfig(
                 whisper = OfflineWhisperModelConfig(
                     encoder = "tiny.en-encoder.int8.onnx",
@@ -82,15 +104,21 @@ class SpeechRecognizerManager(private val context: Context) {
         } else {
             assetManager = null
             val files = indicConformerFiles(language)
-            val (model, tokens) = files
-            val missing = files.filterNot { it.isFile }
+            val missing = files.all.filterNot { it.isFile }
             if (missing.isNotEmpty()) {
                 Log.e(PERF_TAG, "IndicConformer files missing for language=$language: $missing")
                 return null
             }
-            OfflineModelConfig(
-                nemo = OfflineNemoEncDecCtcModelConfig(model = model.absolutePath),
-                tokens = tokens.absolutePath,
+            val paths = files.parts.map { it.absolutePath }
+            if (files.transducer) OfflineModelConfig(
+                transducer = OfflineTransducerModelConfig(encoder = paths[0], decoder = paths[1], joiner = paths[2]),
+                tokens = files.tokens.absolutePath,
+                modelType = "nemo_transducer",
+                numThreads = 2,
+                provider = "cpu"
+            ) else OfflineModelConfig(
+                nemo = OfflineNemoEncDecCtcModelConfig(model = paths[0]),
+                tokens = files.tokens.absolutePath,
                 numThreads = 2,
                 provider = "cpu"
             )
@@ -158,10 +186,7 @@ class SpeechRecognizerManager(private val context: Context) {
         // PERF-INSTRUMENTATION (temporary): remove with the perf-measurement pass.
         private const val PERF_TAG = "ITANTRA_PERF_STT"
 
-        // The ONE place that says where the IndicConformer package lives on the phone: a folder in
-        // the app's private files dir holding shared/encoder.weights.bin, <lang>.onnx and
-        // languages/<lang>/tokens.txt. Swapping in another build of the package needs no code change:
-        // push the files here (docs/STT_INDICCONFORMER.md).
+        // Where the IndicConformer files are unpacked to (docs/STT_INDICCONFORMER.md).
         const val INDIC_CONFORMER_DIR_NAME = "indicconformer"
 
     }

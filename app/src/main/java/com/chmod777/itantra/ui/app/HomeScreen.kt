@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import com.chmod777.itantra.network.ItantraNetwork
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import speech.SpeechFiles
+import speech.SpeechSetup
 
 /**
  * The demo's Home, on the real engine.
@@ -220,6 +222,7 @@ internal fun HomeScreen(
             WarningStrip("This phone is in total silence. No alarm can ring now, not even for an SOS or a priority person.")
             Spacer(Modifier.height(14.dp))
         }
+        SpeechFilesStrip()
         if (requestCount > 0) {
             RequestsStrip(requestCount, onOpenRequests)
             Spacer(Modifier.height(14.dp))
@@ -247,6 +250,20 @@ internal fun HomeScreen(
             onDismiss = { showLanguages = false }
         )
     }
+}
+
+/** Only while the speech files are being unpacked after an installation, or when that did not work. */
+@Composable
+private fun SpeechFilesStrip() {
+    val state by SpeechSetup.state.collectAsState()
+    val text = when (val s = state) {
+        is SpeechFiles.State.Copying -> "Getting speech ready: ${s.percent}%. This happens once. You can type and send an SOS already."
+        is SpeechFiles.State.NoSpace -> "Speech in Indian languages needs ${s.needBytes / 1_000_000} MB of free space on this phone. Make some room, then open iTantra again."
+        SpeechFiles.State.Failed -> "The speech files could not be unpacked. Close iTantra and open it again."
+        else -> return
+    }
+    WarningStrip(text)
+    Spacer(Modifier.height(14.dp))
 }
 
 @Composable

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
+import speech.SpeechSetup
 
 /** A trusted contact the product may address. Selection is by node ID, never by name. */
 data class RecipientOption(val nodeIdHex: String, val name: String, /** Scanned face to face. */ val verified: Boolean)
@@ -33,6 +34,7 @@ object ItantraNetwork {
     fun init(context: Context) {
         NetworkingRuntime.init(context)
         AlertCenter.init(context)
+        SpeechSetup.start(context)
     }
 
     val radioStatus: StateFlow<RadioStatus> get() = NetworkingRuntime.radioStatus

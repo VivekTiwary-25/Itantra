@@ -37,6 +37,10 @@ android {
     buildFeatures {
         compose = true
     }
+    // The speech files are about 1 GB and not in git. tools/stage_speech_files.py puts them in one
+    // folder; name it with -PspeechFiles=<folder> or in ~/.gradle/gradle.properties. Without it the app
+    // builds and runs, but has no speech in it beyond what is in src/main/assets.
+    providers.gradleProperty("speechFiles").orNull?.let { sourceSets.getByName("main").assets.srcDir(it) }
 }
 
 dependencies {

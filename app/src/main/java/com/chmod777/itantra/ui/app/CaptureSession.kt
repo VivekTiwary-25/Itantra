@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import speech.SpeechEngine
+import speech.SpeechFiles
+import speech.SpeechSetup
 import java.io.File
 
 /** A finished take, waiting for whichever composition is on screen to pick it up. */
@@ -63,6 +65,11 @@ internal object CaptureSession {
         fileOrNull = file
         recorderOrNull = PcmRecorder(file)
         speechOrNull = SpeechEngine(app)
+    }
+
+    private fun missingModel() = when (SpeechSetup.state.value) {
+        SpeechFiles.State.Waiting, is SpeechFiles.State.Copying -> CaptureError.MODEL_NOT_READY
+        else -> CaptureError.MODEL_MISSING
     }
 
     val speech: SpeechEngine get() = requireNotNull(speechOrNull) { "CaptureSession.attach not called" }
@@ -151,7 +158,7 @@ internal object CaptureSession {
                 // model on the phone for this language. Only the second needs the models put back.
                 val modelMissing = !speech.canTranscribe(languageCode)
                 Log.d(LATENCY_TAG, "[$source] nothing heard, modelMissing=$modelMissing raw=${text.take(32)}")
-                captureError = if (modelMissing) CaptureError.MODEL_MISSING else CaptureError.NOTHING_HEARD
+                captureError = if (modelMissing) missingModel() else CaptureError.NOTHING_HEARD
                 discardRecording()
                 isTranscribing = false
                 return@launch

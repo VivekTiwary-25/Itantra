@@ -36,10 +36,12 @@ internal enum class CaptureError(val message: String, val action: String?) {
     NOTHING_HEARD("Didn't catch anything. Try again.", null),
 
     /**
-     * The speech model for the chosen language is not on this phone (the IndicConformer files
-     * were never pushed, or an uninstall deleted them). Trying again cannot help, so it says so.
+     * The speech model for the chosen language is not on this phone, because this build came
+     * without it. Trying again cannot help, so it says so.
      */
     MODEL_MISSING("Speech recognition for this language isn't installed on this phone. You can still type your message.", null),
+
+    MODEL_NOT_READY("Speech is still being prepared after the installation. You can type your message until then.", null),
 
     MIC_LOST("The microphone stopped. Another app may be using it.", null),
 
