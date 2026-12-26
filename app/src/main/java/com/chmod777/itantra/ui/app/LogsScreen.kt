@@ -26,6 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,8 +90,12 @@ internal fun LogsScreen(
     val listState = rememberLazyListState()
     // A new arrival goes to the top: keep it in view. Not while the list is empty, where the
     // state belongs to no laid-out LazyColumn at all.
+    // Coming back from a message is not an arrival, and the list stays where it was.
+    var newest by rememberSaveable { mutableStateOf(messages.firstOrNull()?.id) }
     LaunchedEffect(messages.firstOrNull()?.id) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(0)
+        val first = messages.firstOrNull()?.id ?: return@LaunchedEffect
+        if (first != newest) listState.animateScrollToItem(0)
+        newest = first
     }
 
     Column(

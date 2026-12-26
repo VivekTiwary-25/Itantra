@@ -1,9 +1,7 @@
 package com.chmod777.itantra
 
-import android.annotation.SuppressLint
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import com.chmod777.itantra.rules.PlanConfig
+import com.chmod777.itantra.voice.SoundSource
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -14,53 +12,72 @@ import java.nio.ByteOrder
 internal const val SAMPLE_RATE_HZ = 16000
 internal const val WAV_HEADER_SIZE = 44
 
-internal class PcmRecorder(private val outputFile: File) {
-    @Volatile private var isRecording = false
-    private var audioRecord: AudioRecord? = null
-    private var recordingThread: Thread? = null
+/**
+ * One take while the button is held. A phone needs a moment before the microphone gives real sound:
+ * until then it hands over pure zeros. [start] therefore says when it is really recording, and only
+ * then may the phone tell the user to speak. After [stop] it goes on for a moment, because the last
+ * sound of the last word is still on its way.
+ */
+internal class PcmRecorder(
+    private val outputFile: File,
+    private val config: PlanConfig = PlanConfig.DEFAULT,
+    private val newSource: () -> SoundSource,
+) {
+    private class Take {
+        /** When to stop, in nanoseconds of this process. */
+        @Volatile var until: Long? = null
+        lateinit var thread: Thread
+    }
 
-    @SuppressLint("MissingPermission")
-    fun start() {
-        val minBufferSize = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBufferSize
-        )
-        audioRecord = record
-        isRecording = true
-        record.startRecording()
-        recordingThread = Thread {
-            val buffer = ByteArray(minBufferSize)
+    private var take: Take? = null
+
+    /** [onReady] and [onEnd] come from the recorder's own thread. [onReady] is left out when the microphone gives nothing. */
+    fun start(onReady: () -> Unit, onEnd: () -> Unit = {}) {
+        // A take that is only waiting for its last sound makes room at once.
+        take?.let { it.until = System.nanoTime(); it.thread.join() }
+        val next = Take()
+        next.thread = Thread({ record(next, onReady, onEnd) }, "itantra-hold")
+        take = next
+        next.thread.start()
+    }
+
+    /** Returns at once. [await] waits for the end. */
+    fun stop() {
+        take?.let { if (it.until == null) it.until = System.nanoTime() + config.holdTailMs * 1_000_000 }
+    }
+
+    /** Blocks until the file is complete. */
+    fun await() { take?.thread?.join() }
+
+    private fun record(take: Take, onReady: () -> Unit, onEnd: () -> Unit) {
+        val source = newSource()
+        try {
             RandomAccessFile(outputFile, "rw").use { file ->
                 file.setLength(0)
+                if (!source.start()) return
                 file.seek(WAV_HEADER_SIZE.toLong())
-                while (isRecording) {
-                    val read = record.read(buffer, 0, buffer.size)
-                    if (read > 0) {
-                        file.write(buffer, 0, read)
+                val samples = ShortArray(SAMPLE_RATE_HZ / 50)
+                val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                var ready = false
+                while (take.until.let { it == null || System.nanoTime() - it < 0 }) {
+                    val read = source.read(samples, 0, samples.size)
+                    if (read < 0) break
+                    if (!ready && (0 until read).any { samples[it].toInt() != 0 }) {
+                        ready = true
+                        onReady()
                     }
+                    bytes.clear()
+                    bytes.asShortBuffer().put(samples, 0, read)
+                    file.write(bytes.array(), 0, read * 2)
                 }
                 val dataLength = file.length() - WAV_HEADER_SIZE
                 file.seek(0)
-                file.write(buildWavHeader(dataLength))
+                file.write(buildWavHeader(dataLength.coerceAtLeast(0)))
             }
-        }.also { it.start() }
-    }
-
-    fun stop() {
-        isRecording = false
-        recordingThread?.join()
-        recordingThread = null
-        audioRecord?.stop()
-        audioRecord?.release()
-        audioRecord = null
+        } finally {
+            source.stop()
+            onEnd()
+        }
     }
 }
 

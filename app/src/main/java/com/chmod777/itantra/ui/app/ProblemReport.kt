@@ -9,6 +9,7 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,8 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chmod777.itantra.R
 import com.chmod777.itantra.service.NetworkingRuntime
 import java.io.File
+import kotlinx.coroutines.launch
 import kotlin.math.sqrt
 
 /**
@@ -85,22 +90,19 @@ private const val MAX_LOG_LINES = 80
  * contacts or keys; the only file opened is the metrics JSONL this app wrote itself.
  */
 internal fun collectProblemReport(context: Context, languageCode: String): ProblemReport {
-    val packageInfo = runCatching {
-        context.packageManager.getPackageInfo(context.packageName, 0)
-    }.getOrNull()
-    val version = buildString {
-        append(packageInfo?.versionName ?: "unknown")
-        append(" (")
-        append(if (isDebuggable(context)) "debug" else "release")
-        append(")")
-    }
     return ProblemReport(
-        appVersion = version,
+        appVersion = versionLine(context) + if (isDebuggable(context)) ", debug" else "",
         device = "${Build.MANUFACTURER} ${Build.MODEL}",
         android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
         language = uiLanguage(languageCode).englishName,
         logLines = recentLogLines(),
     )
+}
+
+/** For example "1.1, build 149f2f0". */
+internal fun versionLine(context: Context): String {
+    val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "unknown"
+    return "$version, build ${context.getString(R.string.build_commit)}"
 }
 
 private fun isDebuggable(context: Context): Boolean =
@@ -172,10 +174,15 @@ private const val PROMPT_COOLDOWN_MS = 60_000L
 internal fun ProblemReportScreen(
     report: ProblemReport,
     onShare: (String) -> Unit,
+    /** Writes the full test log and opens the share sheet. False when that failed. */
+    onFullLog: suspend () -> Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var description by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var writing by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     Column(
         modifier
             .fillMaxSize()
@@ -240,6 +247,27 @@ internal fun ProblemReportScreen(
                 fontSize = 14.sp,
                 lineHeight = 20.sp
             )
+
+            Spacer(Modifier.height(18.dp))
+            Label("Testing iTantra for us?")
+            Panel {
+                Text(
+                    "This makes one file with everything the app did in the last 48 hours: connections, times and errors. Choose WhatsApp on the next screen to send it. It has no messages, names or keys in it.",
+                    color = Ink.body,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    if (writing) "Writing the file…" else "SAVE FULL TEST LOG",
+                    color = if (writing) Ink.muted else Ink.gold,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clickable(enabled = !writing) { scope.launch { writing = true; failed = !onFullLog(); writing = false } }
+                        .padding(vertical = 12.dp)
+                )
+                if (failed) Text("The file could not be written. Is the phone's storage full?", color = Ink.sos, fontSize = 14.sp)
+            }
 
             if (report.logLines.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))

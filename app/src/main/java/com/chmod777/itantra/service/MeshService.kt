@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.os.UserManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.chmod777.itantra.MainActivity
@@ -55,6 +57,7 @@ class MeshService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        Stopped.onServiceUp(this)
         when (intent?.action) {
             ACTION_TURN_OFF -> NetworkingRuntime.setWanted(false)
             ACTION_LEAVE_LIVE -> LiveSession.leave()
@@ -72,6 +75,7 @@ class MeshService : Service() {
     }
 
     private fun finish() {
+        Stopped.onSwitchedOff(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -149,8 +153,13 @@ class MeshService : Service() {
 /** After a restart of the phone, or an update of the app, iTantra comes back without being opened. */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (intent.action !in ACTIONS) return
+        // On a phone with a PIN nobody can read the app's data before the first unlock. BOOT_COMPLETED comes after that.
+        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) return
         ItantraNetwork.init(context)
+        NetworkingRuntime.metrics.record("came_back", mapOf("by" to intent.action?.substringAfterLast('.'), "since_boot_ms" to SystemClock.elapsedRealtime()))
         NetworkingRuntime.refreshRadio()
     }
+
+    private companion object { val ACTIONS = setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED) }
 }

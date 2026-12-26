@@ -13,8 +13,14 @@ android {
         applicationId = "com.chmod777.itantra"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // Every build that leaves the laptop needs a higher number, or phones refuse the update.
+        versionCode = 2
+        versionName = "1.1"
+        // Shown in Settings and in reports, so that everybody can say which build they have. A plus sign means changes that are not committed.
+        resValue("string", "build_commit", providers.exec {
+            workingDir = rootDir
+            commandLine("git", "describe", "--always", "--dirty=+", "--abbrev=7", "--exclude", "*")
+        }.standardOutput.asText.get().trim())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -36,6 +42,7 @@ android {
     }
     buildFeatures {
         compose = true
+        resValues = true
     }
     // Packed as they are: they hardly shrink, and the engine reads them faster.
     androidResources {

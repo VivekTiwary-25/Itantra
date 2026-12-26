@@ -89,18 +89,39 @@ enum class AutoSend(val seconds: Int?) { OFF(null), AFTER_5(5), AFTER_10(10) }
 /**
  * One message being dictated: the text so far, and when it may go out by itself. It never goes out
  * by itself once the user has touched it, or while nobody is chosen as the receiver.
+ *
+ * What is said goes in between [before] and [after]. [replaced] is what the user had selected there:
+ * it stays until there are words to put in its place.
  */
-class Dictation(private val autoSend: AutoSend, before: String = "") {
-    var text = before
-        private set
+class Dictation(private val autoSend: AutoSend, private val before: String = "", private val after: String = "", private val replaced: String = "") {
+    private var spoken = ""
+    /** What the user made of it. From then on it is theirs, and late words must not land in it. */
+    private var edited: String? = null
+
+    private val head get() = if (before.isEmpty() || before.last().isWhitespace() || before.last() in OPENING) before else "$before "
+    private val middle: String get() {
+        var words = spoken
+        // In the middle of a sentence the speech model's own full stop and capital letter are wrong.
+        if (after.trimStart().firstOrNull()?.isUpperCase() == false) words = words.trimEnd('.', '।')
+        if (replaced.firstOrNull()?.isLowerCase() == true && words.drop(1).firstOrNull()?.isLowerCase() == true) words = words.replaceFirstChar { it.lowercaseChar() }
+        return words
+    }
+    private val tail get() = if (after.firstOrNull()?.isLetterOrDigit() == true) " $after" else after
+
+    val text: String get() = edited ?: if (spoken.isEmpty()) before + replaced + after else head + middle + tail
+    /** Right after what was said last. */
+    val cursor: Int get() = when {
+        edited != null -> text.length
+        spoken.isEmpty() -> before.length + replaced.length
+        else -> head.length + middle.length
+    }
+
     /** The user typed or changed something. From then on only they can send it. */
     var touched = false
         private set
+    private val unsureSpoken = ArrayList<IntRange>()
     /** Words the speech model was unsure of, as ranges in [text]. */
-    var unsure: List<IntRange> = emptyList()
-        private set
-    /** Once the user has changed the text it is theirs, and late words must not land in it. */
-    private var edited = false
+    val unsure: List<IntRange> get() = if (edited != null) emptyList() else unsureSpoken.map { (it.first + head.length)..(it.last + head.length) }
     private var quietSinceMs: Long? = null
     private var pending = 0
     private var speaking = false
@@ -118,11 +139,11 @@ class Dictation(private val autoSend: AutoSend, before: String = "") {
     fun onPieceHeard(heard: String, unsureInHeard: List<IntRange>, nowMs: Long) {
         pending = (pending - 1).coerceAtLeast(0)
         val words = heard.trim()
-        if (words.isEmpty() || edited) return
+        if (words.isEmpty() || edited != null) return
         val shift = heard.indexOf(words)
-        val start = if (text.isEmpty()) 0 else text.length + 1
-        text = if (text.isEmpty()) words else "$text $words"
-        unsure = unsure + unsureInHeard.map { (it.first - shift + start)..(it.last - shift + start) }.filter { it.first >= start && it.last < text.length }
+        val start = if (spoken.isEmpty()) 0 else spoken.length + 1
+        spoken = if (spoken.isEmpty()) words else "$spoken $words"
+        unsureSpoken += unsureInHeard.map { (it.first - shift + start)..(it.last - shift + start) }.filter { it.first >= start && it.last < spoken.length }
         // The countdown starts where the user can already see what would be sent.
         if (!speaking) quietSinceMs = nowMs
     }
@@ -135,16 +156,16 @@ class Dictation(private val autoSend: AutoSend, before: String = "") {
 
     fun onEdited(newText: String) {
         touched = true
-        edited = true
-        text = newText
-        unsure = emptyList()
+        edited = newText
     }
 
-    /** Milliseconds until it goes out by itself, or null when it will not. */
+    /** Milliseconds until it goes out by itself, or null when it will not. What was only typed never does. */
     fun sendsInMs(receiverChosen: Boolean, nowMs: Long): Long? {
         val wait = autoSend.seconds ?: return null
         val since = quietSinceMs ?: return null
-        if (touched || !receiverChosen || speaking || pending > 0 || text.isBlank()) return null
+        if (touched || !receiverChosen || speaking || pending > 0 || spoken.isEmpty()) return null
         return (since + wait * 1_000L - nowMs).coerceAtLeast(0)
     }
+
+    private companion object { const val OPENING = "([{\"'“‘" }
 }

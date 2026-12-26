@@ -66,6 +66,11 @@ class JsonlMetricsRecorder(
     }
 
     companion object {
+        fun isEventFile(file: File) = file.name.startsWith("events_") && file.name.endsWith(".jsonl")
+
+        /** A phone that is on day and night writes some megabytes a day. */
+        fun deleteOlderThan(folder: File, wallMs: Long) = folder.listFiles { file -> isEventFile(file) && file.lastModified() < wallMs }.orEmpty().forEach { it.delete() }
+
         internal fun StringBuilder.appendJson(value: String): StringBuilder {
             append('"')
             value.forEach { ch ->

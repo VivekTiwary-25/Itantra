@@ -46,6 +46,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.chmod777.itantra.network.ItantraNetwork
+import com.chmod777.itantra.rules.MakerSettings
 import com.chmod777.itantra.service.SoundPlayer
 import com.chmod777.itantra.transport.BluetoothPermissions
 
@@ -55,15 +56,6 @@ internal fun setupComplete(context: Context) = BluetoothPermissions.areGranted(c
 /** Since Android 14 the user can take it away. */
 internal fun canCoverTheScreen(context: Context) =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
-
-/** What the makers that stop apps by themselves want to have changed. The app cannot read or do any of it. */
-private fun makerSteps(): String? = when (Build.MANUFACTURER.lowercase()) {
-    "realme", "oppo", "oneplus" -> "Battery, App battery management, iTantra: allow auto-launch, foreground and background activity. In the app's settings allow pop-ups while it runs in the background."
-    "vivo", "iqoo" -> "Switch Autostart on. Under Battery allow background power use. Open the recent apps and lock iTantra there."
-    "xiaomi", "redmi", "poco" -> "Switch Background autostart on. Set the app's battery saver to No restrictions. Open the recent apps and lock iTantra there."
-    "samsung" -> "Set the app's battery use to Unrestricted, and keep iTantra out of the sleeping apps."
-    else -> null
-}
 
 private fun notificationsAllowed(context: Context) = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 private fun runsWithScreenOff(context: Context) = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
@@ -117,18 +109,18 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
                     }.onFailure { openAppSettings(context) }
                 }
             }
+            // The maker's own list where it lets other apps open it. Everywhere else the nearest page, and the way from there.
             val autostart = remember { autostartPage(context) }
             if (autostart != null) {
                 Item("Start by itself", "This phone's maker has a list of apps that may start by themselves. Switch iTantra on in it.", done = null) {
                     runCatching { context.startActivity(autostart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { openAppSettings(context) }
                 }
             }
+            remember { MakerSettings.guides(Build.MANUFACTURER) }.forEach { guide ->
+                Item(guide.title, "This phone may stop iTantra. Then nothing reaches you, not even an SOS.", done = null, steps = guide.steps) { openGuide(context, guide.start) }
+            }
             if (remember(checks) { SoundPlayer.totalSilence(context) }) {
                 WarningStrip("This phone is in total silence. Android blocks even alarms now, so an SOS alarm cannot ring.", Modifier.padding(vertical = 8.dp))
-            }
-            makerSteps()?.let { steps ->
-                Text("On this phone also", color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
-                Text(steps, color = Ink.muted, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
             }
             TestRingRow()
         }
@@ -138,7 +130,7 @@ internal fun SetupScreen(onDone: () -> Unit, modifier: Modifier = Modifier) {
 
 /** [done] is null for a setting that Android lets nobody read. */
 @Composable
-private fun Item(title: String, why: String, done: Boolean?, onAllow: () -> Unit) {
+private fun Item(title: String, why: String, done: Boolean?, steps: List<String> = emptyList(), onAllow: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -153,6 +145,10 @@ private fun Item(title: String, why: String, done: Boolean?, onAllow: () -> Unit
             Text(title, color = Ink.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(3.dp))
             Text(why, color = Ink.muted, fontSize = 14.sp, lineHeight = 20.sp)
+            steps.forEachIndexed { index, step ->
+                Text("${index + 1}. $step", color = Ink.body, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+            if (steps.isNotEmpty()) Text("iTantra cannot see whether this is done.", color = Ink.quiet, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
         }
         Spacer(Modifier.width(14.dp))
         Text(
@@ -172,6 +168,15 @@ internal fun openAppSettings(context: Context) {
     }
 }
 
+private fun openGuide(context: Context, start: MakerSettings.Start) {
+    val page = when (start) {
+        MakerSettings.Start.APP_INFO -> return openAppSettings(context)
+        MakerSettings.Start.BATTERY -> Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+        MakerSettings.Start.SETTINGS -> Intent(Settings.ACTION_SETTINGS)
+    }
+    runCatching { context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { openAppSettings(context) }
+}
+
 @SuppressLint("BatteryLife") // Receiving an SOS with the screen off is what the app is for.
 private fun askToRunWithScreenOff(context: Context) {
     val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", context.packageName, null))
@@ -180,7 +185,7 @@ private fun askToRunWithScreenOff(context: Context) {
         .onFailure { openAppSettings(context) }
 }
 
-/** The makers that stop apps on their own keep the switch on a page of their own. */
+/** The makers that stop apps on their own keep the switch on a page of their own. Some open it only for their own apps. */
 private fun autostartPage(context: Context): Intent? = listOf(
     "com.oplus.safecenter" to "com.oplus.safecenter.startupapp.view.StartupAppListActivity",
     "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
@@ -189,5 +194,6 @@ private fun autostartPage(context: Context): Intent? = listOf(
     "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
     "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
 ).map { (pkg, page) -> Intent().setComponent(ComponentName(pkg, page)) }
-    .firstOrNull { context.packageManager.resolveActivity(it, 0) != null }
-    ?: if (Build.MANUFACTURER.lowercase() in setOf("realme", "oppo", "oneplus", "xiaomi", "vivo", "iqoo")) Intent(Settings.ACTION_SETTINGS) else null
+    .firstOrNull { page ->
+        context.packageManager.resolveActivity(page, 0)?.activityInfo?.let { info -> MakerSettings.canOpen(info.exported, info.permission) { has(context, it) } } == true
+    }

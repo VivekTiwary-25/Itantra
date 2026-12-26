@@ -100,10 +100,25 @@
             android:exported="true"
             android:permission="android.permission.DUMP" />
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
+
+        <!-- After a restart Android starts one app after the other, in the order of the alphabet. On a phone
+             with many apps that took more than a minute. The priority asks for a place at the front, and
+             LOCKED_BOOT_COMPLETED comes before all of it. -->
         <receiver
             android:name=".service.RestartReceiver"
+            android:directBootAware="true"
             android:exported="false">
-            <intent-filter>
+            <intent-filter android:priority="999">
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>

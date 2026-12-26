@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import com.chmod777.itantra.rules.TextCursor
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -104,8 +107,8 @@ import kotlinx.coroutines.launch
 internal fun ComposerScreen(
     draft: String,
     onDraftChange: (String) -> Unit,
-    /** Opens the microphone, or says why it can not. */
-    onDictate: () -> Unit,
+    /** Opens the microphone, or says why it can not. The words replace the range, or go in at the cursor when it is empty. */
+    onDictate: (IntRange) -> Unit,
     recipients: List<RecipientOption>,
     selectedRecipientHex: String?,
     onSelectRecipient: (String) -> Unit,
@@ -138,12 +141,17 @@ internal fun ComposerScreen(
     val canSend = (draft.isNotBlank() || listening) && !isSending && !playing && !sendWhenDone
 
     // The cursor lives here and the text lives in the caller, so the two are kept in step both
-    // ways. When the caller replaces the draft (a transcription lands) the cursor goes to the
-    // end; when the person types, the caller's value is already equal and nothing is reset.
+    // ways. Dictated words leave the cursor right after them, or where the user has just put it;
+    // when the person types, the caller's value is already equal and nothing is reset.
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
     }
-    if (field.text != draft) field = TextFieldValue(draft, TextRange(draft.length))
+    var editing by remember { mutableStateOf(false) }
+    if (field.text != draft) {
+        val cursor = if (!editing && DictationSession.active && DictationSession.text == draft) TextRange(DictationSession.cursor)
+        else TextRange(TextCursor.follow(field.text, draft, field.selection.start), TextCursor.follow(field.text, draft, field.selection.end))
+        field = TextFieldValue(draft, cursor)
+    }
 
     LaunchedEffect(sentToken) {
         if (sentToken != seenToken) {
@@ -255,34 +263,22 @@ internal fun ComposerScreen(
                 )
             }
 
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                BasicTextField(
-                    value = field,
-                    onValueChange = {
-                        field = it
-                        if (it.text != draft) {
-                            DictationSession.edited(it.text)
-                            onDraftChange(it.text)
-                        }
-                    },
-                    textStyle = TextStyle(color = Ink.text, fontSize = 24.sp, lineHeight = 34.sp),
-                    cursorBrush = SolidColor(accent),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) DictationSession.touch() },
-                    decorationBox = { inner ->
-                        if (field.text.isEmpty()) {
-                            Text(if (listening) "Say your message…" else "Write your message…", color = Ink.quiet, fontSize = 24.sp, lineHeight = 34.sp)
-                        }
-                        inner()
+            MessageEditor(
+                field = field,
+                onChange = {
+                    field = it
+                    if (it.text != draft) {
+                        DictationSession.edited(it.text)
+                        onDraftChange(it.text)
                     }
-                )
-            }
+                },
+                hint = if (listening) "Say your message…" else "Write your message…",
+                modifier = Modifier.weight(1f).padding(horizontal = 24.dp, vertical = 12.dp),
+                fieldModifier = Modifier.focusRequester(focus).onFocusChanged {
+                    editing = it.isFocused
+                    if (it.isFocused) DictationSession.touch()
+                }
+            )
 
             // The last message is kept while the strip animates out, so it does not collapse empty.
             val shownError = rememberLastNonNull(sendError)
@@ -306,9 +302,11 @@ internal fun ComposerScreen(
                 sendsIn = sendsIn,
                 to = recipient?.name,
                 onDictate = {
+                    // Read first: letting go of the text also lets go of what is selected in it.
+                    val selection = field.selection.min until field.selection.max
                     keyboard?.hide()
                     focusManager.clearFocus()
-                    if (listening) DictationSession.touch() else onDictate()
+                    if (listening) DictationSession.touch() else onDictate(selection)
                 },
                 onKeep = DictationSession::touch,
                 modifier = Modifier.padding(horizontal = 20.dp).padding(top = 8.dp)
@@ -364,6 +362,36 @@ internal fun ComposerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing", color = Ink.text) }
+            }
+        )
+    }
+}
+
+/** The text of a message. The line with the cursor is always seen, also when the keyboard opens over it or dictated words arrive. */
+@Composable
+internal fun MessageEditor(field: TextFieldValue, onChange: (TextFieldValue) -> Unit, hint: String, modifier: Modifier = Modifier, fieldModifier: Modifier = Modifier) {
+    val scroll = rememberScrollState()
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val margin = with(LocalDensity.current) { 10.dp.toPx() }
+    LaunchedEffect(field.text, field.selection, layout, scroll.viewportSize) {
+        // Between a change of the text and its new layout there is nothing to measure yet.
+        val lines = layout?.takeIf { it.layoutInput.text.text == field.text } ?: return@LaunchedEffect
+        if (scroll.viewportSize == 0) return@LaunchedEffect
+        val cursor = lines.getCursorRect(field.selection.end)
+        scroll.scrollTo(TextCursor.scrollFor(cursor.top, cursor.bottom, scroll.value, scroll.viewportSize, margin))
+    }
+    Box(modifier.fillMaxWidth().verticalScroll(scroll)) {
+        BasicTextField(
+            value = field,
+            onValueChange = onChange,
+            onTextLayout = { layout = it },
+            textStyle = TextStyle(color = Ink.text, fontSize = 24.sp, lineHeight = 34.sp),
+            cursorBrush = SolidColor(Ink.gold),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth().then(fieldModifier),
+            decorationBox = { inner ->
+                if (field.text.isEmpty()) Text(hint, color = Ink.quiet, fontSize = 24.sp, lineHeight = 34.sp)
+                inner()
             }
         )
     }

@@ -106,6 +106,10 @@ internal fun HomeScreen(
     onOpenLive: () -> Unit = {},
     /** Alarms are wanted, and Android's total silence would swallow them. */
     totalSilence: Boolean = false,
+    /** The phone had stopped iTantra. What Home says about it, or null. */
+    stoppedLine: String? = null,
+    onFixStopped: () -> Unit = {},
+    onStoppedSeen: () -> Unit = {},
     /** Long-press on the wordmark. Null in a release build, where there is nothing to open. */
     onDeveloper: (() -> Unit)? = null,
     /** Why the last take produced nothing, or null. */
@@ -173,7 +177,6 @@ internal fun HomeScreen(
                     // Nothing happens without the microphone; the orb must not pretend otherwise.
                     if (onStartRecording()) {
                         held = true
-                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     }
                 },
                 onHoldEnd = { heldMillis ->
@@ -198,7 +201,8 @@ internal fun HomeScreen(
         Spacer(Modifier.height(40.dp))
         StatusLine(
             text = when (orb) {
-                OrbState.HELD -> "Listening…"
+                // Not before the microphone really hears: what is said earlier would be lost.
+                OrbState.HELD -> if (CaptureSession.hearing) "Listening…" else "One moment…"
                 OrbState.TRANSCRIBING -> "Transcribing…"
                 else -> ""
             },
@@ -220,6 +224,10 @@ internal fun HomeScreen(
         }
         if (totalSilence) {
             WarningStrip("This phone is in total silence. No alarm can ring now, not even for an SOS or a priority person.")
+            Spacer(Modifier.height(14.dp))
+        }
+        if (stoppedLine != null) {
+            StoppedStrip(stoppedLine, onFixStopped, onStoppedSeen)
             Spacer(Modifier.height(14.dp))
         }
         SpeechFilesStrip()
@@ -328,6 +336,25 @@ internal val RadioStatus.remedy: String?
  * Whether other phones can be reached, and how many are connected. The count is the honest answer
  * to "is this actually working?", which is the first thing anyone asks of a radio without bars.
  */
+@Composable
+internal fun StoppedStrip(text: String, onFix: () -> Unit, onSeen: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Ink.sosSurface).padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+        Text(text, color = Ink.body, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(end = 8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            for ((label, action) in listOf("NOT NOW" to onSeen, "FIX THIS" to onFix)) {
+                Text(
+                    label,
+                    color = if (action === onFix) Ink.gold else Ink.muted,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = action).padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun RadioStrip(status: RadioStatus, onFix: () -> Unit, modifier: Modifier = Modifier) {
     val nearby by ItantraNetwork.nearbyLinkCount.collectAsState(initial = 0)

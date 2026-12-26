@@ -5,8 +5,6 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,7 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The one send confirmation (~1.25 s): matte backdrop, the send mark lifts away,
+ * The one send confirmation (just over half a second): matte backdrop, the send mark lifts away,
  * a ring sweeps closed, a disc settles and a tick draws, then the contextual
  * line ("Sent to Yash" / "SOS sent"). Normal and SOS differ only in accent.
  */
@@ -65,24 +63,25 @@ fun SendOverlay(mode: MessageMode, label: String, onFinished: () -> Unit) {
 
     LaunchedEffect(Unit) {
         coroutineScope {
-            launch { backdrop.animateTo(1f, tween(160)) }
-            launch { plane.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
-            launch { delay(120); ring.animateTo(1f, tween(430, easing = LinearOutSlowInEasing)) }
-            launch { delay(460); disc.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow)) }
+            launch { backdrop.animateTo(1f, tween(90)) }
+            launch { plane.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) }
+            launch { delay(30); ring.animateTo(1f, tween(200, easing = LinearOutSlowInEasing)) }
+            launch { delay(150); disc.animateTo(1f, tween(130, easing = FastOutSlowInEasing)) }
             launch {
-                delay(560)
-                tick.animateTo(1f, tween(230, easing = FastOutSlowInEasing))
+                delay(220)
+                tick.animateTo(1f, tween(120, easing = FastOutSlowInEasing))
             }
             launch {
-                delay(600)
+                delay(220)
                 view.performHapticFeedback(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
                     else HapticFeedbackConstants.VIRTUAL_KEY
                 )
             }
-            launch { delay(640); caption.animateTo(1f, tween(220)) }
+            launch { delay(120); caption.animateTo(1f, tween(120)) }
         }
-        delay(350)
+        // Long enough to read the name it went to.
+        delay(260)
         finished()
     }
 

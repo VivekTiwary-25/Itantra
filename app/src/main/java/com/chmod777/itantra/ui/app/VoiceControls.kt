@@ -392,7 +392,6 @@ fun ReplyControlRow(
                     onHoldStart = {
                         if (onStartRecording()) {
                             held = true
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         }
                     },
                     onHoldEnd = { heldMillis ->

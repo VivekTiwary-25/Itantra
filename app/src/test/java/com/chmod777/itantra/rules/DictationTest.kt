@@ -140,8 +140,68 @@ class DictationTest {
         assertEquals("Hello. come home", d.text)
     }
 
+    private fun Dictation.hear(words: String, atMs: Long = 1_000) = apply { onPieceStarted(); onPieceHeard(words, emptyList(), atMs) }
+
+    @Test
+    fun `words go in at the cursor, and the cursor stays right after them`() {
+        val d = Dictation(AutoSend.OFF, "Bring my ", "to the library").hear("charger.")
+        assertEquals("Bring my charger to the library", d.text)
+        assertEquals("Bring my charger".length, d.cursor)
+        d.hear("and laptop.")
+        assertEquals("Bring my charger. and laptop to the library", d.text)
+        assertEquals("Bring my charger. and laptop".length, d.cursor)
+        assertEquals("before a comma no space is added", "Bring it, please", Dictation(AutoSend.OFF, "Bring", ", please").hear("it").text)
+        assertEquals("Come home. Bring it.", Dictation(AutoSend.OFF, "Come home.", "").hear("Bring it.").text)
+        assertEquals("मुझे पानी चाहिए", Dictation(AutoSend.OFF, "मुझे ", " चाहिए").hear("पानी").text)
+    }
+
+    @Test
+    fun `selected text is replaced, and stays when nothing was said`() {
+        val d = Dictation(AutoSend.OFF, "I left my ", " in the library.", replaced = "childer")
+        assertEquals("I left my childer in the library.", d.text)
+        assertEquals("I left my childer".length, d.cursor)
+        d.hear("  ")
+        assertEquals("only noise", "I left my childer in the library.", d.text)
+        d.hear("Charger.")
+        assertEquals("I left my charger in the library.", d.text)
+        assertEquals("I left my charger".length, d.cursor)
+        assertEquals("a name keeps its capital", "to Delhi now", Dictation(AutoSend.OFF, "to ", " now", replaced = "Deli").hear("Delhi.").text)
+        assertEquals("yes I will", Dictation(AutoSend.OFF, "yes ", " will", replaced = "eye").hear("I").text)
+    }
+
+    @Test
+    fun `after more speech the 5 seconds start again in full`() {
+        val first = spoken()
+        assertEquals(1_000L, first.sendsInMs(true, 6_000))
+        // The user taps the microphone again, a second before it would have gone.
+        val more = Dictation(AutoSend.AFTER_5, first.text)
+        assertNull("nothing new was said yet", more.sendsInMs(true, 60_000))
+        more.onVoice(true, 7_000)
+        assertNull(more.sendsInMs(true, 30_000))
+        more.onVoice(false, 30_000)
+        more.onPieceStarted()
+        assertNull(more.sendsInMs(true, 40_000))
+        more.onPieceHeard("quickly", emptyList(), 41_000)
+        assertEquals("come home quickly", more.text)
+        assertEquals(5_000L, more.sendsInMs(true, 41_000))
+        assertEquals(0L, more.sendsInMs(true, 46_000))
+    }
+
+    @Test
+    fun `noise after typed text sends nothing`() {
+        val d = Dictation(AutoSend.AFTER_5, "typed")
+        d.onVoice(true, 0)
+        d.onVoice(false, 1_000)
+        d.hear(" ", 2_000)
+        assertNull(d.sendsInMs(true, 60_000))
+    }
+
     @Test
     fun `unsure words stay marked at the right place`() {
+        val inside = Dictation(AutoSend.OFF, "go to", "by bus")
+        inside.onPieceStarted()
+        inside.onPieceHeard("rampur", listOf(0..5), 1_000)
+        assertEquals("rampur", inside.text.substring(inside.unsure.single()))
         val d = spoken()
         d.onPieceStarted()
         d.onPieceHeard(" to rampur now", listOf(4..9), 9_000)

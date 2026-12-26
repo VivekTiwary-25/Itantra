@@ -10,7 +10,9 @@ import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.rules.HelpState
 import com.chmod777.itantra.rules.RadioStatus
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.FullTestLog
 import com.chmod777.itantra.service.SoundPlayer
+import com.chmod777.itantra.service.Stopped
 import com.chmod777.itantra.identity.TrustMethod
 import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.voice.LiveSession
@@ -34,6 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -216,6 +222,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
     }
     val incomingSos = rememberIncomingSos()
     val live by LiveSession.state.collectAsState()
+    val stopped by Stopped.gap.collectAsState()
     // Looked at again each time the app comes to the front, which is where the user changes it.
     var totalSilence by remember { mutableStateOf(false) }
 
@@ -351,12 +358,27 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
         if (heldMs >= MIN_HOLD_MS) state.startTranscription(source)
     }
 
+    // The phone vibrates when the microphone really hears, on every hold button alike.
+    val view = LocalView.current
+    LaunchedEffect(CaptureSession.hearing) { if (CaptureSession.hearing) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+
     // The one screen still coming from LegacyScreens.kt never applied window insets of its own:
     // it leaned on the Scaffold that MainActivity no longer has. Every new screen handles its
     // own, which is why only this one is wrapped.
     val legacyInsets = modifier.statusBarsPadding().navigationBarsPadding()
 
+    // Every place on the stack keeps its scroll position until it is left for good.
+    val places = rememberSaveableStateHolder()
+    val open = stack.mapIndexed { depth, route -> "$depth:${encodeRoute(route)}" }
+    val before = remember { mutableSetOf<String>() }
+    SideEffect {
+        (before - open.toSet()).forEach(places::removeState)
+        before.clear()
+        before += open
+    }
+
     Box(Modifier.fillMaxSize().background(Color(0xFF07111C))) {
+        places.SaveableStateProvider(open.last()) {
         when (val route = stack.last()) {
             Route.Main -> HomeScreen(
                 languageCode = state.selectedLanguageCode,
@@ -403,6 +425,13 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 },
                 onOpenLive = { push(Route.Live) },
                 totalSilence = totalSilence,
+                stoppedLine = stopped?.let { gap ->
+                    val clock = android.text.format.DateFormat.getTimeFormat(context)
+                    val dayed = if (android.text.format.DateUtils.isToday(gap.fromMs)) clock.format(gap.fromMs) else android.text.format.DateUtils.formatDateTime(context, gap.fromMs, android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_ABBREV_MONTH)
+                    "This phone stopped iTantra in the background. Nothing could reach you from $dayed until ${clock.format(gap.untilMs)}."
+                },
+                onFixStopped = { Stopped.seen(); push(Route.Setup) },
+                onStoppedSeen = Stopped::seen,
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 captureError = state.captureError,
                 onCaptureErrorAction = ::captureErrorAction,
@@ -488,6 +517,12 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 ProblemReportScreen(
                     report = report,
                     onShare = { description -> shareProblemReport(context, report.asText(description)) },
+                    onFullLog = {
+                        runCatching {
+                            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { FullTestLog.write(context) }
+                            FullTestLog.share(context, file)
+                        }.isSuccess
+                    },
                     onBack = ::pop,
                     modifier = modifier
                 )
@@ -735,7 +770,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
             Route.NewMessage -> ComposerScreen(
                 draft = state.draft,
                 onDraftChange = { state.draft = it },
-                onDictate = state::dictate,
+                onDictate = { state.dictate(it) },
                 recipients = state.recipients,
                 selectedRecipientHex = state.selectedRecipientHex,
                 onSelectRecipient = { state.selectedRecipientHex = it },
@@ -793,6 +828,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                     )
                 }
             }
+        }
         }
         val invited = (live as? LiveState.Invited)?.takeIf { stack.last() != Route.Live }
         invited?.let { inviting ->

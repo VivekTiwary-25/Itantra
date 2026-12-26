@@ -221,6 +221,8 @@ object NetworkingRuntime {
         benchDirectory = File(app.getExternalFilesDir(null) ?: app.filesDir, "bench")
         val runId = "${System.currentTimeMillis()}-${Primitives.randomBytes(2).toHex()}"
         metrics = JsonlMetricsRecorder(benchDirectory, deviceLabel(), runId, clock)
+        Thread.setDefaultUncaughtExceptionHandler(CrashNote(Thread.getDefaultUncaughtExceptionHandler()))
+        Thread({ runCatching { JsonlMetricsRecorder.deleteOlderThan(benchDirectory, clock.wallMs() - PlanConfig().eventFilesKeptMs) } }, "itantra-old-events").start()
         metrics.record("runtime_init", mapOf("sdk" to Build.VERSION.SDK_INT, "key_protection" to keyManager.wrappingKeySecurity))
         pass = PhonePass(app)
         val tags = BlockTags(phoneId(), keyManager.blockKeySeed())

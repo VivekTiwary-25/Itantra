@@ -100,9 +100,17 @@ data class PlanConfig(
     val contactRingMs: Long = 8 * SECOND,
 
     // --- Clashes ---
-    /** "Test ring": time to lock the phone first, and how long it rings. */
-    val testRingAfterMs: Long = 8 * SECOND,
+    /** "Test ring": the seconds it counts down, enough to lock the phone, and how long it rings. */
+    val testRingCountdown: Int = 5,
     val testRingForMs: Long = 15 * SECOND,
+    /** How far back the full test log reaches. */
+    val testLogKeepsMs: Long = 48 * 60 * 60 * SECOND,
+    /** Older event files are deleted when the app starts. */
+    val eventFilesKeptMs: Long = 14L * 24 * 60 * 60 * SECOND,
+    /** iTantra was gone for longer than this although it was on: say so on Home. */
+    val stoppedNoticeAfterMs: Long = 60 * SECOND,
+    /** After the finger lets go of "hold to talk", for the end of the last word. */
+    val holdTailMs: Long = 250,
     /** While the user dictates, only a first responder alarm may break in, and only after this. */
     val dictationHoldMs: Long = 20 * SECOND,
 

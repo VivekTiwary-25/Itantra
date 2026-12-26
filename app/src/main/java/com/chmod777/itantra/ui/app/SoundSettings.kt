@@ -43,6 +43,8 @@ import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.rules.ContactSound
 import com.chmod777.itantra.rules.DayWindow
 import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.rules.TestRing
+import androidx.compose.foundation.layout.heightIn
 import com.chmod777.itantra.service.AlertCenter
 
 @Composable
@@ -150,13 +152,24 @@ private fun pickTime(context: Context, minutes: Int, onPicked: (Int) -> Unit) =
 /** Rings exactly like a real one, so that nobody finds out at night what their phone does not allow. */
 @Composable
 internal fun TestRingRow() {
-    var asked by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val step by AlertCenter.testRingStep.collectAsState()
+    TestRingRow(step, AlertCenter::testRing)
+}
+
+@Composable
+internal fun TestRingRow(step: TestRing.Step, onTest: () -> Unit) {
+    val ready = step == TestRing.Step.Ready
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (asked) "Lock the phone now. It rings in a few seconds." else "Try it with the phone locked and silent.",
-            color = Ink.muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f)
+            when (step) {
+                TestRing.Step.Ready -> "Try it with the phone locked and silent."
+                is TestRing.Step.Counting -> "Lock your phone now."
+                TestRing.Step.Ringing -> "Ringing."
+            },
+            color = if (ready) Ink.muted else Ink.text, fontSize = if (ready) 13.sp else 16.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f)
         )
-        TextButton(onClick = { asked = true; AlertCenter.testRing() }, enabled = !asked) { Text("TEST RING", color = if (asked) Ink.quiet else Ink.gold, fontWeight = FontWeight.SemiBold) }
+        if (step is TestRing.Step.Counting) Text("${step.seconds}", color = Ink.gold, fontSize = 38.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 18.dp))
+        else TextButton(onClick = onTest, enabled = ready) { Text("TEST RING", color = if (ready) Ink.gold else Ink.quiet, fontWeight = FontWeight.SemiBold) }
     }
 }
 

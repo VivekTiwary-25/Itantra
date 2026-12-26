@@ -28,14 +28,16 @@ internal object DictationSession : Ears.Owner {
 
     val text: String get() = dictation.text
     val unsure: List<IntRange> get() = dictation.unsure
+    /** Where the next words go in, right after the last ones. */
+    val cursor: Int get() = dictation.cursor
     val touched: Boolean get() = dictation.touched
     /** The text on the screen comes from here, until the user changes it, sends it or throws it away. */
     var active by mutableStateOf(false)
         private set
 
-    /** Starts listening. [before] is text that is there already: the user wrote it, so nothing goes out by itself then. */
-    fun start(context: Context, language: String, autoSend: AutoSend, before: String = "") {
-        begin(autoSend, before)
+    /** Starts listening. The words go into [draft] in place of [selection]: an empty one is the cursor. */
+    fun start(context: Context, language: String, autoSend: AutoSend, draft: String = "", selection: IntRange = draft.length until draft.length) {
+        begin(Dictation(autoSend, draft.take(selection.first), draft.drop(selection.last + 1), draft.substring(selection)))
         active = true
         if (!CaptureSession.speech.canTranscribe(language)) {
             error = CaptureSession.missingModel()
@@ -52,19 +54,19 @@ internal object DictationSession : Ears.Owner {
 
     /** Words that came from holding the button. The microphone is closed already. */
     fun spoken(text: String, autoSend: AutoSend) {
-        begin(autoSend, "")
+        begin(Dictation(autoSend))
         active = true
         dictation.onPieceStarted()
         dictation.onPieceHeard(text, emptyList(), SystemClock.elapsedRealtime())
         changes++
     }
 
-    private fun begin(autoSend: AutoSend, before: String) {
+    private fun begin(next: Dictation) {
         stop()
         working = 0
         error = null
         active = false
-        dictation = Dictation(if (before.isBlank()) autoSend else AutoSend.OFF, before.trim())
+        dictation = next
         changes++
     }
 
@@ -94,7 +96,7 @@ internal object DictationSession : Ears.Owner {
     }
 
     /** The message was sent or thrown away. */
-    fun clear() = begin(AutoSend.OFF, "")
+    fun clear() = begin(Dictation(AutoSend.OFF))
 
     fun receiverChosen() = dictation.onReceiverChosen(SystemClock.elapsedRealtime())
 

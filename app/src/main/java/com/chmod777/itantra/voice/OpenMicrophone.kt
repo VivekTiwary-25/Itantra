@@ -23,7 +23,7 @@ internal interface SoundSource {
     fun stop()
 }
 
-internal class PhoneMicrophone : SoundSource {
+internal class PhoneMicrophone(private val from: Int = MediaRecorder.AudioSource.VOICE_RECOGNITION) : SoundSource {
     private var record: AudioRecord? = null
 
     @SuppressLint("MissingPermission") // The caller has asked. Without it the recorder is not initialised, which is checked.
@@ -31,7 +31,7 @@ internal class PhoneMicrophone : SoundSource {
         val least = AudioRecord.getMinBufferSize(SAMPLE_RATE_HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val next = runCatching {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE_HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                from, SAMPLE_RATE_HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 // Half a second, so that nothing is lost while the phone is busy.
                 maxOf(least, SAMPLE_RATE_HZ),
             )

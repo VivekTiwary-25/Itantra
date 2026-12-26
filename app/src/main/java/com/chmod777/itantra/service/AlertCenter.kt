@@ -23,6 +23,7 @@ import com.chmod777.itantra.rules.MessageAlert
 import com.chmod777.itantra.rules.Sound
 import com.chmod777.itantra.rules.SoundArbiter
 import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.rules.TestRing
 import com.chmod777.itantra.rules.Tone
 import com.chmod777.itantra.sos.IncomingSos
 import com.chmod777.itantra.sos.SosEvent
@@ -285,16 +286,23 @@ object AlertCenter {
     fun isRingingFor(person: String) = desk.isRingingFor(person)
 
     /** The same ring, the same card and the same volume as the real one. */
-    fun testRing() {
-        main.launch {
-            Awake.hold("test", true)
-            delay(PlanConfig.DEFAULT.testRingAfterMs)
+    private val test = TestRing(
+        PlanConfig.DEFAULT,
+        ring = {
             desk.testRing(TEST_PERSON, SystemClock.elapsedRealtime())
             showPriorityCard(TEST_PERSON, "")
             step()
-            Awake.hold("test", false)
-            delay(PlanConfig.DEFAULT.testRingForMs)
-            onPersonSeen(TEST_PERSON)
+        },
+        isRinging = { desk.isRingingFor(TEST_PERSON) },
+        stop = { onPersonSeen(TEST_PERSON) },
+    )
+    val testRingStep get() = test.step
+
+    /** Goes on with the screen off: the phone is kept awake until it is over. */
+    fun testRing() {
+        main.launch {
+            Awake.hold("test", true)
+            try { test.run() } finally { Awake.hold("test", false) }
         }
     }
 

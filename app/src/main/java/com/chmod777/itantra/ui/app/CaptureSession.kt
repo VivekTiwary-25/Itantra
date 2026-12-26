@@ -11,6 +11,9 @@ import com.chmod777.itantra.PcmRecorder
 import com.chmod777.itantra.WAV_HEADER_SIZE
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.voice.PhoneMicrophone
+import android.media.MediaRecorder
 import com.chmod777.itantra.voice.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +66,7 @@ internal object CaptureSession {
         val app = context.applicationContext
         val file = File(app.filesDir, "recording.wav")
         fileOrNull = file
-        recorderOrNull = PcmRecorder(file)
+        recorderOrNull = PcmRecorder(file) { PhoneMicrophone(MediaRecorder.AudioSource.MIC) }
         speechOrNull = SpeechEngine(app)
     }
 
@@ -80,21 +83,48 @@ internal object CaptureSession {
     @Volatile var dictatingSinceMs: Long? = null
         private set
 
-    /** The button for one take is being held. */
+    /** The microphone belongs to a take that is being held, or that waits for the end of its last word. */
     var busy = false
         private set
+    private var held = false
+
+    /** The microphone gives real sound, and the button is still held. Only now is it time to speak. */
+    var hearing by mutableStateOf(false)
+        private set
+    private var takes = 0
 
     fun startRecording() {
         busy = true
+        held = true
+        hearing = false
         LiveSession.updateMicrophone()
         microphoneOpen(true)
-        recorder.start()
+        val take = ++takes
+        val pressed = SystemClock.elapsedRealtime()
+        recorder.start(
+            onReady = {
+                val tookMs = SystemClock.elapsedRealtime() - pressed
+                Log.d(LATENCY_TAG, "[HOLD] first sound after $tookMs ms")
+                scope.launch(Dispatchers.Main) {
+                    NetworkingRuntime.metrics.record("hold_ready", mapOf("ms" to tookMs))
+                    if (take == takes && held) hearing = true
+                }
+            },
+            onEnd = { scope.launch(Dispatchers.Main) { if (take == takes) released() } },
+        )
     }
 
+    /** The microphone stays open for the end of the last word, and then closes by itself. */
     fun stopRecording() {
+        held = false
+        hearing = false
         recorder.stop()
-        microphoneOpen(false)
+    }
+
+    private fun released() {
+        hearing = false
         busy = false
+        microphoneOpen(false)
         LiveSession.updateMicrophone()
     }
 
@@ -127,17 +157,19 @@ internal object CaptureSession {
      */
     fun transcribe(source: String, languageCode: String, micGranted: Boolean) {
         if (isTranscribing) return
-        val file = fileOrNull
-        if (file == null || file.length() <= WAV_HEADER_SIZE) {
-            captureError = if (micGranted) CaptureError.NOTHING_HEARD else CaptureError.MIC_BLOCKED
-            return
-        }
+        val file = fileOrNull ?: return
         captureError = null
         isTranscribing = true
         val releaseElapsedMs = SystemClock.elapsedRealtime()
         Log.d(LATENCY_TAG, "[$source] release t=$releaseElapsedMs")
         ItantraNetwork.recordProductTiming("product_speech_end", mapOf("source" to source))
         scope.launch {
+            recorder.await()
+            if (file.length() <= WAV_HEADER_SIZE) {
+                captureError = if (micGranted) CaptureError.NOTHING_HEARD else CaptureError.MIC_BLOCKED
+                isTranscribing = false
+                return@launch
+            }
             val text = try {
                 speech.transcribe(file.absolutePath, languageCode)
             } catch (e: Throwable) {

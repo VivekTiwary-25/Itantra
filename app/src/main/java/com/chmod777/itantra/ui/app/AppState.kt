@@ -257,11 +257,11 @@ internal class AppState(
         DictationSession.spoken(transcript.text, AlertCenter.settings.autoSend)
     }
 
-    /** Listens until the user touches the text, sends it or leaves. */
-    fun dictate() {
+    /** Listens until the user touches the text, sends it or leaves. The words replace [selection], or go in at the cursor. */
+    fun dictate(selection: IntRange = draft.length until draft.length) {
         if (!requestCapture()) return
         draftLanguageCode = selectedLanguageCode
-        DictationSession.start(context, selectedLanguageCode, AlertCenter.settings.autoSend, before = draft)
+        DictationSession.start(context, selectedLanguageCode, AlertCenter.settings.autoSend, draft, selection)
     }
 
     fun takePendingTranscript(): Transcript? = CaptureSession.takePending()

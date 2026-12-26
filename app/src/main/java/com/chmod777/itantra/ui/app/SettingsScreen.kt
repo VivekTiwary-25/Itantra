@@ -240,6 +240,7 @@ internal fun SettingsScreen(
                     Text("→", color = Ink.quiet, fontSize = 16.sp)
                 }
             }
+            Text("iTantra ${versionLine(LocalContext.current)}", color = Ink.quiet, fontSize = 13.sp, modifier = Modifier.padding(vertical = 18.dp))
             Spacer(Modifier.height(24.dp))
         }
     }
