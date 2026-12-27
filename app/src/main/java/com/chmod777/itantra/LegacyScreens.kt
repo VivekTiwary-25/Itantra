@@ -574,7 +574,7 @@ internal fun TestTtsSection(
                     coroutineScope.launch {
                         val startElapsedMs = SystemClock.elapsedRealtime()
                         Log.d(LATENCY_TAG, "[TTS] speak start")
-                        withContext(Dispatchers.Default) {
+                        withContext(Dispatchers.IO) {
                             speech.speak(text, languageCode)
                         }
                         Log.d(

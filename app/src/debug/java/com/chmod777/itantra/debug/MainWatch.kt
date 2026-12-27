@@ -4,9 +4,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** DEBUG BUILDS ONLY. When the main thread stands still, this writes down where. */
+/** DEBUG BUILDS ONLY. When the main thread stands still, this writes down where. The same for the threads that all Bluetooth work shares. */
 object MainWatch {
     private const val TAG = "ITANTRA_STALL"
     @Volatile private var on = false
@@ -15,6 +19,17 @@ object MainWatch {
         if (on) return
         on = true
         val main = Handler(Looper.getMainLooper())
+        Thread({
+            while (true) {
+                val answered = CountDownLatch(1)
+                val asked = SystemClock.uptimeMillis()
+                CoroutineScope(Dispatchers.Default).launch { answered.countDown() }
+                answered.await()
+                val took = SystemClock.uptimeMillis() - asked
+                if (took > 1_000) Log.w(TAG, "shared threads were away for $took ms")
+                Thread.sleep(300)
+            }
+        }, "pool-watch").apply { isDaemon = true }.start()
         Thread({
             while (true) {
                 val asked = SystemClock.uptimeMillis()

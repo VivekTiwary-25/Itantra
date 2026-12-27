@@ -40,7 +40,7 @@ internal object Ears {
     var newSource: () -> SoundSource = ::PhoneMicrophone
 
     init {
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             for (spoken in pieces) {
                 val started = SystemClock.elapsedRealtime()
                 val text = runCatching { CaptureSession.written(CaptureSession.speech.transcribe(spoken.samples, spoken.language), spoken.language) }

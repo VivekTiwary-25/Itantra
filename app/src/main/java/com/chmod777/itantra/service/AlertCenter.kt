@@ -218,7 +218,8 @@ object AlertCenter {
     private val languages = HashMap<String, String>()
 
     /** Loading a voice takes seconds, so it starts while the chime or the ringing is still heard. */
-    private fun prepareVoice(language: String) { main.launch(Dispatchers.Default) { CaptureSession.speech.prepareVoice(language) } }
+    /** Slow speech work never runs on the threads that Bluetooth uses: a phone has only as many of those as it has cores. */
+    private fun prepareVoice(language: String) { main.launch(Dispatchers.IO) { CaptureSession.speech.prepareVoice(language) } }
 
     private fun onMessage(event: DtnEvent.MessageDelivered) {
         val message = event.message
@@ -488,7 +489,7 @@ object AlertCenter {
         }
         val (text, language) = texts[sound.id] ?: return ended(sound.id)
         speaking = main.launch {
-            val job = launch(Dispatchers.Default) {
+            val job = launch(Dispatchers.IO) {
                 ItantraNetwork.recordProductTiming("product_tts_start", mapOf("lang" to language))
                 runCatching { CaptureSession.speech.speak(text, language) }.onFailure { Log.e(LATENCY_TAG, "[TTS] failed lang=$language", it) }
                 ItantraNetwork.recordProductTiming("product_tts_returned", mapOf("lang" to language))

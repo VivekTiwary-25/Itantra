@@ -55,7 +55,7 @@ internal data class Transcript(val text: String, val languageCode: String, val s
  * Nothing in `speech/` changes; this only decides who owns it and for how long.
  */
 internal object CaptureSession {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var speechOrNull: SpeechEngine? = null
     private var recorderOrNull: PcmRecorder? = null
