@@ -24,6 +24,8 @@ data class ProtocolConfig(
      * is really gone, Android says so by itself after a few seconds, or gives up after 30.
      */
     val gattOperationTimeoutMs: Long = 15_000,
+    /** The same on a connection whose writes were quick so far, see rules/StepPatience. */
+    val gattQuickWriteMs: Long = 5_000,
     /** Android may be busy with something else for a moment and refuse to begin a write. */
     val gattBusyMs: Long = 3_000,
     val helloTimeoutMs: Long = 15_000,

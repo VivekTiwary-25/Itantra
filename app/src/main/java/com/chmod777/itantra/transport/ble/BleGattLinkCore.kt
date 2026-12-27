@@ -7,6 +7,7 @@ import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.LinkFrameType
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.StepPatience
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
@@ -77,6 +78,7 @@ abstract class BleGattLinkCore(
     private val reassembler = FragmentReassembler(config)
     private val inbound = Channel<ByteArray>(capacity = 64)
     private val sendMutex = Mutex()
+    private val patience = StepPatience(config.gattOperationTimeoutMs, config.gattQuickWriteMs)
     @Volatile private var pendingWrite: CompletableDeferred<Boolean>? = null
     private val helloReceived = CompletableDeferred<ByteArray>()
     protected val openedAtNs: Long = clock.monotonicNs()
@@ -178,17 +180,18 @@ abstract class BleGattLinkCore(
                 continue
             }
             val startedMs = clock.elapsedMs()
+            val limitMs = patience.limitMs(isNew = greeting)
             val ok = try {
-                withTimeout(config.gattOperationTimeoutMs) { completion.await() }
+                withTimeout(limitMs) { completion.await() }
             } catch (e: TimeoutCancellationException) {
                 // Not this limit but the shorter one of a goodbye.
-                if (clock.elapsedMs() - startedMs < config.gattOperationTimeoutMs) throw e
+                if (clock.elapsedMs() - startedMs < limitMs) throw e
                 failAndClose("GATT write timed out")
                 throw LinkClosedException("GATT write timeout", e)
             } finally {
                 pendingWrite = null
             }
-            if (ok) return
+            if (ok) return patience.onDone(clock.elapsedMs() - startedMs)
             if (++attempt > 2) {
                 failAndClose("GATT write failed")
                 throw LinkClosedException("GATT write failed")
