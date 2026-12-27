@@ -44,6 +44,8 @@ data class ProtocolConfig(
     val linkTickMs: Long = 1_000,
     /** An idle connection proves this often that both directions work. */
     val linkProofEveryMs: Long = 60_000,
+    /** The same while there is an SOS on it. */
+    val linkProofSosMs: Long = 10_000,
     val linkCheckAfterMessageMs: Long = 10_000,
     val linkCheckAfterSosMs: Long = 3_000,
     /** For one answer. A slow connection gets more. */

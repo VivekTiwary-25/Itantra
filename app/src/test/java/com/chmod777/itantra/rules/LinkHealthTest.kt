@@ -56,6 +56,22 @@ class LinkHealthTest {
         assertTrue(run(60, null)!! < 40)
     }
 
+    /** What it waits for may come from a phone that asks nothing itself. */
+    @Test
+    fun withAnSosADeadConnectionEndsInAboutTwentySeconds() {
+        run(30, 1)
+        var ended = 0
+        for (second in 1..60) {
+            now += 1_000
+            when (health.tick(now, heard, mustWork = true)) {
+                Step.ASK -> health.onAsked(now, 40)
+                Step.END -> { ended = second; break }
+                Step.NOTHING -> Unit
+            }
+        }
+        assertTrue("$ended", ended in 1..21)
+    }
+
     @Test
     fun oneLostAnswerIsAskedForAgain() {
         run(59, null)

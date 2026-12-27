@@ -18,8 +18,12 @@ class LinkSlots(private val config: PlanConfig) {
     /** As far as this phone knows. Other Bluetooth devices need room too, see [LinkRoom]. */
     @Volatile var places = config.maxLinks
 
+    /** This phone's own user needs help, or is on the way to someone. */
+    @Volatile var ownSos = false
+
+    /** With little room, a phone that only stands by still passes on messages: an SOS takes that place when it needs it. */
     private fun ordinaryPlaces(sosNearby: Boolean) =
-        if (sosNearby) (places - config.linksForSosNearby).coerceAtLeast(0) else (places - config.linksKeptFree).coerceAtLeast(1)
+        if (sosNearby) (places - config.linksForSosNearby).coerceAtLeast(if (ownSos || places < 2) 0 else 1) else (places - config.linksKeptFree).coerceAtLeast(1)
 
     private fun mayGo(slot: LinkSlot) = !slot.keep && !(slot.greeting && slot.openForMs < config.helloMs)
 
@@ -49,7 +53,9 @@ class LinkSlots(private val config: PlanConfig) {
         if (sosWaiting && open.size >= places) (forSos(open) as? Decision.OpenAfterDropping)?.let { return listOf(it.id) }
         val ordinary = open.filter { !it.sos && mayGo(it) }.sortedByDescending { it.openForMs }
         val tooMany = (open.count { !it.sos } - ordinaryPlaces(sosNearby)).coerceAtLeast(0)
-        val over = ordinary.filter { it.openForMs >= config.shortVisitMs }.take(tooMany)
+        // The helper who accepted may be waiting outside for one of very few places.
+        val visitMs = if (ownSos && places < config.maxLinks) config.helloMs else config.shortVisitMs
+        val over = ordinary.filter { it.openForMs >= visitMs }.take(tooMany)
         if (over.isNotEmpty() || !othersWaiting) return over.map { it.id }
         val full = open.count { !it.sos } >= ordinaryPlaces(sosNearby)
         return if (full) ordinary.filter { it.openForMs >= config.longVisitMs }.take(1).map { it.id } else emptyList()

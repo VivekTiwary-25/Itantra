@@ -11,6 +11,8 @@ class LinkRoom(private val config: PlanConfig) {
     private var learnt: Int? = null
     private var untilMs = 0L
     private var again = 0
+    /** One place more than is known to work is being tried. */
+    private var trying = false
     /** Phones that could not be reached in time, since the last connection that worked. */
     private val unreached = HashSet<String>()
 
@@ -21,6 +23,7 @@ class LinkRoom(private val config: PlanConfig) {
         // One more at a time. If that is refused too, the next try comes later.
         untilMs = nowMs + config.roomForgottenMs
         learnt = (now + 1).takeIf { it < config.maxLinks }
+        trying = true
         return learnt ?: config.maxLinks
     }
 
@@ -29,8 +32,10 @@ class LinkRoom(private val config: PlanConfig) {
     fun onConnected(others: Int) {
         unreached.clear()
         val now = learnt ?: return
-        if (others + 1 > now) learnt = (others + 1).takeIf { it < config.maxLinks }
-        if (learnt == null) again = 0
+        if (others + 1 < now) return
+        learnt = (others + 1).takeIf { it < config.maxLinks }
+        trying = false
+        again = 0
     }
 
     /**
@@ -46,12 +51,13 @@ class LinkRoom(private val config: PlanConfig) {
         }
         val room = others.coerceIn(1, config.maxLinks)
         val before = learnt ?: config.maxLinks
-        if (room > before) return false
-        again = if (room == before) (again + 1).coerceAtMost(MAX_AGAIN) else 0
+        if (room >= before) return false
+        again = if (trying) (again + 1).coerceAtMost(MAX_AGAIN) else 0
+        trying = false
         learnt = room.takeIf { it < config.maxLinks }
         untilMs = nowMs + (config.roomForgottenMs shl again)
         unreached.clear()
-        return room < before
+        return true
     }
 
     private companion object {

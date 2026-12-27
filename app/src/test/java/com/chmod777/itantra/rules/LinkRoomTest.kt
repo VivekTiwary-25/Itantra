@@ -26,7 +26,11 @@ class LinkRoomTest {
         slots.places = 2
         assertEquals(LinkSlots.Decision.OpenAfterDropping("m0"), slots.forSos(open))
         assertEquals("messages still get one", LinkSlots.Decision.Open, slots.forMessages(emptyList(), sosNearby = false))
-        assertEquals("but not beside an SOS", LinkSlots.Decision.Wait, slots.forMessages(emptyList(), sosNearby = true))
+        assertEquals("also beside somebody's SOS", LinkSlots.Decision.Open, slots.forMessages(emptyList(), sosNearby = true))
+        slots.ownSos = true
+        assertEquals("but not with an own one", LinkSlots.Decision.Wait, slots.forMessages(emptyList(), sosNearby = true))
+        assertEquals("the helper's answer needs the place soon", listOf("m1"), slots.toDrop(listOf(ordinary(1).copy(openForMs = 2_500)), sosNearby = true, othersWaiting = false))
+        slots.ownSos = false
         assertEquals("one stays free for the helper's answer", LinkSlots.Decision.OpenAfterDropping("m1"), slots.forSos(listOf(ordinary(1))))
         assertEquals("unless what is open has to stay", LinkSlots.Decision.Open, slots.forSos(listOf(ordinary(1).copy(sos = true, keep = true))))
         assertEquals("a full phone lets an SOS in", listOf("m0"), slots.toDrop(open, sosNearby = true, othersWaiting = false, sosWaiting = true))
@@ -54,10 +58,9 @@ class LinkRoomTest {
         assertEquals(2, room.places(119_000))
         assertEquals(3, room.places(120_000))
         room.onRefused("a", 2, true, 121_000)
-        assertEquals(2, room.places(122_000))
-        room.onRefused("a", 2, true, 122_000)
-        assertEquals("twice as long now", 2, room.places(122_000 + 200_000))
-        assertEquals(3, room.places(122_000 + 240_000))
+        room.onRefused("b", 2, true, 122_000)
+        assertEquals("twice as long now", 2, room.places(121_000 + 239_000))
+        assertEquals(3, room.places(121_000 + 240_000))
     }
 
     @Test

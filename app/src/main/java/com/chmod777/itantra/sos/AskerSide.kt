@@ -30,11 +30,12 @@ import java.security.MessageDigest
 
 /** This phone's own SOS. Every method is called while holding the shared lock. */
 internal class AskerSide(private val s: SosShared) {
-    private class Asked(val receiving: SosReceiving, val sinceMs: Long, val counts: Boolean = true) {
+    private class Asked(val receiving: SosReceiving, var sinceMs: Long, val counts: Boolean = true) {
         var sessionKey: String? = null
         var offeredAtMs = 0L
         var offered = false
         var confirmed = false
+        var brokeOff = 0
     }
 
     private class Incident(
@@ -202,6 +203,9 @@ internal class AskerSide(private val s: SosShared) {
         publish()
         return true
     }
+
+    /** Something important can come from there at any moment: an accept, a code, a line of chat. */
+    fun counts(handle: SessionHandle) = incident?.let { handle.peerSessionKey == it.helperKey || handle.peerSessionKey in it.askedSessions } == true
 
     /** Short IDs to connect to, and the helper whose connection matters most. */
     fun wants(): Set<String> {
@@ -483,7 +487,11 @@ internal class AskerSide(private val s: SosShared) {
         val own = incident ?: return
         val key = handle.peerSessionKey
         // Not confirmed means it may never have arrived, so it is sent again on the next connection.
-        own.asked.values.filter { it.sessionKey == key && !it.confirmed }.forEach { it.sessionKey = null }
+        own.asked.values.filter { it.sessionKey == key && !it.confirmed }.forEach {
+            it.sessionKey = null
+            // It gets the full time again on the next connection, but nobody can keep a turn for ever this way.
+            if (++it.brokeOff <= MAX_BROKE_OFF) it.sinceMs = s.now
+        }
         own.unconfirmed.filterValues { it == key }.keys.toList().forEach { own.unconfirmed -= it; own.retryAt -= it }
         if (own.helperKey == key) {
             // They may still be walking here. Others are asked only if they stay away.
@@ -558,6 +566,7 @@ internal class AskerSide(private val s: SosShared) {
 
     private companion object {
         const val MAX_ENDED = 200
+        const val MAX_BROKE_OFF = 2
         const val MAX_WAITING = 20
         /** Stands in for a helper whose connection did not survive a restart. Never a real key. */
         const val GONE = "gone"

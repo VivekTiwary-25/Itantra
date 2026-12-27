@@ -43,8 +43,8 @@ class BleGattClientLink(
     clock: DtnClock,
     metrics: MetricsSink,
     private val scope: CoroutineScope,
-    /** Android did not make the connection. True when it said so at once, more than once. */
-    private val onRefused: (atOnce: Boolean) -> Unit = {},
+    /** Android did not make the connection. True when it said so at once, more than once. The answer: is it worth trying on? */
+    private val onRefused: (atOnce: Boolean) -> Boolean = { true },
 ) : BleGattLinkCore(LinkRole.INITIATOR, config, clock, metrics, localShortId, advertisedShortId) {
 
     @Volatile private var gatt: BluetoothGatt? = null
@@ -149,7 +149,7 @@ class BleGattClientLink(
             mark("gatt_connect_failed", mapOf("status" to status, "attempt" to attempt))
             closeGatt()
             if (status in NO_ROOM && clock.elapsedMs() - startedMs < AT_ONCE_MS) refusedAtOnce++
-            if (refusedAtOnce == 2) onRefused(true)
+            if (status in NO_ROOM && refusedAtOnce >= 2 && !onRefused(true)) throw LinkClosedException("no room for another connection (status $status)")
             if (attempt >= config.gattRetryBackoffMs.size && refusedAtOnce < 2) onRefused(false)
             if (attempt >= config.gattRetryBackoffMs.size) throw LinkClosedException("GATT connect failed after ${attempt + 1} attempts (last status $status)")
             delay(config.gattRetryBackoffMs[attempt++])

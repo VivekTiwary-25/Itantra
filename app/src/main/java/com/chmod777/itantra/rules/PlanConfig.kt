@@ -149,6 +149,13 @@ data class PlanConfig(
     /** A new connection may turn out to be the helper who is coming, so for this long it can say who it is. Between two real phones it took 0.5 s at most. */
     val helloMs: Long = 2 * SECOND,
     val shortVisitMs: Long = 10 * SECOND,
+    /** A phone that connected and said nothing is not waited for again for this long. */
+    val silentCallerMs: Long = 1 * MINUTE,
+    /** With this many of them, nobody can connect to this phone while it calls a helper for its own SOS... */
+    val silentCallersMany: Int = 4,
+    /** ...for this long at most, and after that they can again for a moment. */
+    val doorClosedMs: Long = 8 * SECOND,
+    val doorOpenMs: Long = 4 * SECOND,
     /** Android refused a connection for want of room: after this long one more is tried again. */
     val roomForgottenMs: Long = 2 * MINUTE,
     /** Before a phone is called again that could not be reached, or whose connection broke soon. */

@@ -15,6 +15,7 @@ import com.chmod777.itantra.rules.Pace
 import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.rules.RadioPace
+import com.chmod777.itantra.rules.SilentCallers
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.sos.NearbyPhone
 import com.chmod777.itantra.sos.SosSignal
@@ -86,6 +87,8 @@ class BleLinkManager(
     private val slots = LinkSlots(plan)
     private val room = LinkRoom(plan)
     private val pauses = ConnectPauses(plan)
+    private val silentCallers = SilentCallers(plan)
+    @Volatile private var doorOpen = true
     @Volatile private var wanted: Set<String> = emptySet()
     @Volatile private var kept: Set<String> = emptySet()
     /** Peers this phone connected to because of an SOS. */
@@ -186,14 +189,17 @@ class BleLinkManager(
         val next = RadioPace.of(signal.open, helping, receiving == SosReceiving.FIRST_RESPONDER, heard, busy, plan)
         val before = pace
         pace = next
-        if (next.signal != before.signal || payload() != advertised) startAdvertising()
+        val doorBefore = doorOpen
+        doorOpen = silentCallers.doorOpen(signal.open && connecting.any { it in sosLinks }, now)
+        if (doorOpen != doorBefore) metrics.record("door", mapOf("open" to doorOpen))
+        if (next.signal != before.signal || payload() != advertised || doorOpen != doorBefore) startAdvertising()
         if (next.listen != before.listen) startScan()
     }
 
     private fun startAdvertising() {
         val payload = payload()
         advertised = payload
-        advertiser.start(payload, pace.signal) { publishStatus() }
+        advertiser.start(payload, pace.signal, doorOpen) { publishStatus() }
     }
 
     private fun startScan() {
@@ -237,6 +243,7 @@ class BleLinkManager(
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
         slots.places = room.places(now)
+        slots.ownSos = signal.open || helping
         val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
         val unlinked = heard.filter { (id, o) -> !isLinkedOrConnecting(id, o.hit.device.address) }
         val waiting = unlinked.any { (id, _) -> now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
@@ -259,7 +266,9 @@ class BleLinkManager(
     /** A connection that is being ended is not counted, so it cannot be ended twice for two new ones. */
     private fun openSlots(now: Long): List<LinkSlot> = links.filterValues { it !in ending }.map { (id, link) ->
         val sosPeer = observations[id]?.hit?.payload?.sosActive == true
-        LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = now - link.readyAtNs / 1_000_000, greeting = link.greeting)
+        val openForMs = now - link.readyAtNs / 1_000_000
+        val knownSilent = link.greeting && silentCallers.wasSilent(linkedAddresses[link], now)
+        LinkSlot(id, sos = id in sosLinks || id in kept || id in wanted || sosPeer, keep = id in kept, openForMs = if (knownSilent) maxOf(openForMs, plan.helloMs) else openForMs, greeting = link.greeting)
     } + connecting.filter { !links.containsKey(it) }.map { LinkSlot(it, sos = it in sosLinks, keep = true, openForMs = 0) }
 
     private fun drop(id: String, why: String) {
@@ -315,14 +324,21 @@ class BleLinkManager(
     }
 
     /** While it goes on trying, a phone that is needed for an SOS already gets the place of another one. */
-    private fun onRefused(id: String, atOnce: Boolean) {
+    private fun onRefused(id: String, atOnce: Boolean): Boolean {
         val now = clock.elapsedMs()
         val open = openSlots(now)
         val others = open.count { it.id != id }
         val less = room.onRefused(id, others, atOnce, now)
         slots.places = room.places(now)
         metrics.record("connect_refused", mapOf("peer" to id.take(8), "at_once" to atOnce, "others" to others, "places" to slots.places, "less" to less))
-        if (atOnce && id in sosLinks) (slots.forSos(open) as? LinkSlots.Decision.OpenAfterDropping)?.takeIf { it.id != id }?.let { drop(it.id, "sos") }
+        if (!atOnce) return true
+        if (id !in sosLinks) return false
+        // The place that this one hopes for is not its own yet.
+        return when (val place = slots.forSos(open.filter { it.id != id })) {
+            LinkSlots.Decision.Open -> true
+            LinkSlots.Decision.Wait -> false
+            is LinkSlots.Decision.OpenAfterDropping -> true.also { drop(place.id, "sos") }
+        }
     }
 
     /**
@@ -364,8 +380,13 @@ class BleLinkManager(
             if (link.broke && clock.elapsedMs() - link.readyAtNs / 1_000_000 < plan.steadyLinkMs) pauses.onTrouble(peerId, clock.elapsedMs()) else pauses.onGood(peerId)
             // Two phones often connect to each other at the same moment, and one of the two connections is ended
             // before its handshake. That says nothing about the phone: the other connection will.
-            if (!link.greeting) neverAnswered -= peerId
-            else if (!hasOther(peerId, address)) neverAnswered[peerId] = clock.elapsedMs()
+            if (!link.greeting) {
+                neverAnswered -= peerId
+                address?.let(silentCallers::onGreeted)
+            } else if (!hasOther(peerId, address)) {
+                neverAnswered[peerId] = clock.elapsedMs()
+                address?.let { silentCallers.onSilent(it, clock.elapsedMs()) }
+            }
             if (!links.containsKey(peerId)) sosLinks -= peerId
             publishStatus()
         }

@@ -409,6 +409,23 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `also when the connection ends just before the time to confirm is over`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper")
+        w.link(asker, helper)
+        asker.losesFrames = true
+        asker.sos.startSos(null, "en")
+        w.run(18)
+        w.autoConnect = false
+        w.unlink(asker, helper)
+        asker.losesFrames = false
+        w.run(4)
+        w.link(asker, helper)
+        w.run(2)
+        assertEquals("before, it was left out for a minute", 1, helper.list.size)
+    }
+
+    @Test
     fun `three normal phones at first, every first responder at once, more as time passes`() = world { w ->
         val asker = w.phone("asker")
         val normal = List(20) { w.phone("n$it", signalDbm = -50 - it) }

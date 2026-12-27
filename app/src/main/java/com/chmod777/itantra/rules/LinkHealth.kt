@@ -19,6 +19,7 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
     private var lastHeardMs = heardAtMs
     private var heardAwakeMs = 0L
     private var dueMs = config.linkProofEveryMs
+    private var provenMs = 0L
     /** Questions sent since the last answer. */
     var asked = 0
         private set
@@ -34,9 +35,12 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
         if (asked == 0) dueMs = minOf(dueMs, due) else nextDueMs = minOf(nextDueMs ?: due, due)
     }
 
-    /** Call this about once a second. [heardAtMs]: when anything last arrived, also a part of a frame. */
+    /**
+     * Call this about once a second. [heardAtMs]: when anything last arrived, also a part of a frame.
+     * [mustWork]: there is an SOS on this connection. The other phone may be of a version that asks nothing itself.
+     */
     @Synchronized
-    fun tick(nowMs: Long, heardAtMs: Long): Step {
+    fun tick(nowMs: Long, heardAtMs: Long, mustWork: Boolean = false): Step {
         // A phone whose processor slept did not listen either.
         awakeMs += (nowMs - lastTickMs).coerceIn(0, 2 * config.linkTickMs)
         lastTickMs = nowMs
@@ -44,7 +48,7 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
             lastHeardMs = heardAtMs
             heardAwakeMs = awakeMs
         }
-        if (asked == 0) return if (awakeMs >= dueMs) Step.ASK else Step.NOTHING
+        if (asked == 0) return if (awakeMs >= dueMs || mustWork && awakeMs - provenMs >= config.linkProofSosMs) Step.ASK else Step.NOTHING
         // The answer may be waiting behind something long that is still coming in.
         val from = if (asked == 1) heardAwakeMs.coerceIn(askedAtMs, askedAtMs + 2 * patienceMs) else askedAtMs
         if (awakeMs - from < patienceMs) return Step.NOTHING
@@ -63,6 +67,7 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
     @Synchronized
     fun onAnswer() {
         asked = 0
+        provenMs = awakeMs
         dueMs = minOf(awakeMs + config.linkProofEveryMs, nextDueMs ?: Long.MAX_VALUE)
         nextDueMs = null
     }

@@ -180,6 +180,8 @@ class SosManager(
         locked { if (!asker.onFrame(handle, id, frame)) helper.onFrame(handle, id, frame) }
     }
 
+    override fun mustWork(handle: SessionHandle) = locked { asker.counts(handle) || helper.counts(handle) }
+
     override fun onSessionOpened(handle: SessionHandle) = locked {
         asker.onSessionOpened(handle)
         helper.onSessionOpened(handle)

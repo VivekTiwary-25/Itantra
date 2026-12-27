@@ -38,10 +38,10 @@ class OneWayLinkTest {
     /** A second here is about 40 ms, so that nobody waits for minutes. */
     private val quick = ProtocolConfig.DEFAULT.copy(
         minInventoryRoundIntervalMs = 50, periodicInventoryRoundMs = 1_000, maxInboundRoundsPerMinute = 5_000, noiseHandshakesPerPeerPerMinute = 100,
-        linkTickMs = 20, linkProofEveryMs = 1_500, linkCheckAfterMessageMs = 300, linkCheckAfterSosMs = 100, linkAnswerMs = 400,
+        linkTickMs = 20, linkProofEveryMs = 1_500, linkProofSosMs = 400, linkCheckAfterMessageMs = 300, linkCheckAfterSosMs = 100, linkAnswerMs = 400,
     )
     /** Like the build that friends have: it answers a question and asks none. */
-    private val old = quick.copy(linkProofEveryMs = 1L shl 50, linkCheckAfterMessageMs = 1L shl 50, linkCheckAfterSosMs = 1L shl 50)
+    private val old = quick.copy(linkProofEveryMs = 1L shl 50, linkProofSosMs = 1L shl 50, linkCheckAfterMessageMs = 1L shl 50, linkCheckAfterSosMs = 1L shl 50)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clock = object : DtnClock {
         override fun elapsedMs() = System.nanoTime() / 1_000_000
@@ -137,8 +137,8 @@ class OneWayLinkTest {
     @Test fun alsoTheOtherWayRound() = message(fromA = true, aConfig = old)
 
     /** A needs help and B can give it. Everything after [step] is lost in one direction. */
-    private fun sos(step: Int, fromA: Boolean) = runBlocking<Unit> {
-        val two = Two()
+    private fun sos(step: Int, fromA: Boolean, aConfig: ProtocolConfig = quick, bConfig: ProtocolConfig = quick) = runBlocking<Unit> {
+        val two = Two(aConfig, bConfig)
         two.connected()
         if (step == 0) two.lose(fromA)
         two.a.sos.startSos(null, "en")
@@ -159,6 +159,8 @@ class OneWayLinkTest {
     @Test fun anOfferIsRecovered() = sos(0, fromA = true)
     @Test fun theAnswerToAnOfferIsRecovered() = sos(0, fromA = false)
     @Test fun anAcceptIsRecovered() = sos(1, fromA = false)
+    @Test fun theAcceptOfAnOlderVersionIsRecovered() = sos(1, fromA = false, bConfig = old)
+    @Test fun chatFromAnOlderVersionIsRecovered() = sos(3, fromA = false, bConfig = old)
     @Test fun aConfirmationIsRecovered() = sos(1, fromA = true)
     @Test fun aCodeIsRecovered() = sos(2, fromA = true)
     @Test fun aCodeIsRecoveredTheOtherWay() = sos(2, fromA = false)

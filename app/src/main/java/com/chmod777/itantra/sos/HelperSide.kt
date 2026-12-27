@@ -253,6 +253,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         return (going.mapNotNull { it.shortId } + maybe + listOfNotNull(over?.shortId, unsure?.shortId)).toSet() - linkedIds
     }
 
+    /** An open SOS that is known from there, or that its signal tells of although nothing came of it yet. */
+    fun counts(handle: SessionHandle) = entries.values.any { it.isOpen && it.sessionKey == handle.peerSessionKey } ||
+        s.radio.nearby().any { it.shortIdHex == handle.signalIdHex && it.sosOpen }
+
     fun keeps(): Set<String> = entries.values.filter { it.onTheWay || it.phase == Phase.ACTIVE }.mapNotNull { s.session(it.sessionKey)?.peerShortIdHex ?: it.shortId }.toSet()
 
     fun onSessionOpened(handle: SessionHandle) {

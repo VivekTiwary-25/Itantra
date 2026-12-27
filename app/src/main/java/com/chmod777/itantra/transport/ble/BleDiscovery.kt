@@ -32,7 +32,7 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
         private set
     private var callback: AdvertiseCallback? = null
 
-    fun start(payload: AdvertisementPayload, pace: Pace, onStatus: (Status) -> Unit) {
+    fun start(payload: AdvertisementPayload, pace: Pace, connectable: Boolean, onStatus: (Status) -> Unit) {
         stop()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val advertiser = adapter?.bluetoothLeAdvertiser
@@ -47,7 +47,7 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
                 },
             )
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
-            .setConnectable(true)
+            .setConnectable(connectable)
             .setTimeout(0)
             .build()
         val data = AdvertiseData.Builder()

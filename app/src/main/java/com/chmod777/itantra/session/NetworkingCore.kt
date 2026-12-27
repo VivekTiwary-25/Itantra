@@ -60,6 +60,8 @@ interface SessionFeature {
     fun onSessionOpened(handle: SessionHandle) {}
     suspend fun onFrame(handle: SessionHandle, frame: ProtocolFrame)
     fun onSessionClosed(handle: SessionHandle) {}
+    /** Someone's help may depend on this connection now, so it is asked more often whether it still works. */
+    fun mustWork(handle: SessionHandle): Boolean = false
 }
 
 data class SessionInfo(
@@ -202,7 +204,7 @@ class NetworkingCore(
                 while (true) {
                     delay(config.linkTickMs)
                     val now = clock.elapsedMs()
-                    when (health.tick(now, maxOf(heardAtMs, secure.link.heardAtMs))) {
+                    when (health.tick(now, maxOf(heardAtMs, secure.link.heardAtMs), features.any { it.mustWork(handle) })) {
                         LinkHealth.Step.NOTHING -> Unit
                         LinkHealth.Step.ASK -> {
                             val id = Primitives.randomBytes(ProbeFrame.PROBE_ID_BYTES)
