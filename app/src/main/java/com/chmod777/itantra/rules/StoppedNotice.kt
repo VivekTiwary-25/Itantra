@@ -10,10 +10,11 @@ object StoppedNotice {
 
     /**
      * [endedMs]: when Android says the app's last process ended. [wasOn]: iTantra had not been switched
-     * off before that. [bootedMs], [updatedMs]: a restart and an update end every app, and are no fault.
+     * off before that, and [lastUpMs] when it last came up. An end before that belongs to an older process,
+     * for example the one that ended because the app's data was cleared. [bootedMs], [updatedMs]: a restart and an update end every app, and are no fault.
      */
-    fun gap(endedMs: Long?, wasOn: Boolean, backMs: Long, bootedMs: Long, updatedMs: Long, config: PlanConfig = PlanConfig()): Gap? {
-        if (endedMs == null || !wasOn) return null
+    fun gap(endedMs: Long?, wasOn: Boolean, lastUpMs: Long, backMs: Long, bootedMs: Long, updatedMs: Long, config: PlanConfig = PlanConfig()): Gap? {
+        if (endedMs == null || !wasOn || endedMs < lastUpMs) return null
         if (endedMs <= bootedMs || updatedMs >= endedMs - config.stoppedNoticeAfterMs) return null
         // Android itself brings an app back within seconds, for example when memory was short.
         return if (backMs - endedMs >= config.stoppedNoticeAfterMs) Gap(endedMs, backMs) else null

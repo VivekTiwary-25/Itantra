@@ -19,7 +19,9 @@ object Stopped {
     internal fun onServiceUp(context: Context) {
         val prefs = prefs(context)
         val wasOn = prefs.getBoolean(ON, false)
-        prefs.edit().putBoolean(ON, true).apply()
+        val lastUp = prefs.getLong(LAST_UP, Long.MAX_VALUE)
+        val now = System.currentTimeMillis()
+        prefs.edit().putBoolean(ON, true).apply { if (!asked) putLong(LAST_UP, now) }.apply()
         if (asked) return
         asked = true
         // Older Android versions do not say why or when an app ended.
@@ -27,9 +29,8 @@ object Stopped {
         val last = runCatching {
             context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
         }.getOrNull()
-        val now = System.currentTimeMillis()
         val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        mutableGap.value = StoppedNotice.gap(last?.timestamp, wasOn, now, now - SystemClock.elapsedRealtime(), updated)
+        mutableGap.value = StoppedNotice.gap(last?.timestamp, wasOn, lastUp, now, now - SystemClock.elapsedRealtime(), updated)
         mutableGap.value?.let {
             NetworkingRuntime.metrics.record("was_stopped", mapOf("for_ms" to it.untilMs - it.fromMs, "reason" to last?.reason, "how" to last?.description?.take(120)))
         }
@@ -41,4 +42,5 @@ object Stopped {
 
     private fun prefs(context: Context) = context.getSharedPreferences("stopped", Context.MODE_PRIVATE)
     private const val ON = "on"
+    private const val LAST_UP = "last_up"
 }

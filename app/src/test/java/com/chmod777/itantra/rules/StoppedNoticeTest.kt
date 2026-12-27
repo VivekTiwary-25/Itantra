@@ -7,7 +7,7 @@ import org.junit.Test
 class StoppedNoticeTest {
     private val minute = 60_000L
     private val boot = 1_000 * minute
-    private fun gap(ended: Long?, back: Long, wasOn: Boolean = true, updated: Long = 0) = StoppedNotice.gap(ended, wasOn, back, boot, updated)
+    private fun gap(ended: Long?, back: Long, wasOn: Boolean = true, updated: Long = 0, lastUp: Long = 0) = StoppedNotice.gap(ended, wasOn, lastUp, back, boot, updated)
 
     @Test
     fun `the vivo stopped iTantra and somebody opened it nine minutes later`() {
@@ -29,6 +29,14 @@ class StoppedNoticeTest {
         assertNull(gap(ended, ended + 20 * minute, updated = ended - 2_000))
         // An update of last week changes nothing.
         assertEquals(ended, gap(ended, ended + 20 * minute, updated = ended - 9_000 * minute)?.fromMs)
+    }
+
+    @Test
+    fun `it is not said for the process that ended when the data was cleared`() {
+        val cleared = boot + 60 * minute
+        // iTantra was opened a minute later, and Android has no note of how that process ended.
+        assertNull(gap(cleared, cleared + 9 * minute, lastUp = cleared + minute))
+        assertEquals(cleared, gap(cleared, cleared + 9 * minute, lastUp = cleared - minute)?.fromMs)
     }
 
     @Test
