@@ -9,6 +9,9 @@ import kotlin.random.Random
  * does not say which of the two it was. So it takes two phones, and what is really open counts for more.
  */
 class LinkRoom(private val config: PlanConfig) {
+    /** Phones heard lately. Among many, refusals say nothing, and all places are used as if none were taken. */
+    @Volatile var around = 0
+    private val unknown get() = around > config.roomUnknownAbove
     private var learnt: Int? = null
     private var sinceMs = 0L
     private var again = 0
@@ -20,7 +23,7 @@ class LinkRoom(private val config: PlanConfig) {
     /** [ownSos]: this phone's user needs help or is on the way to someone. */
     @Synchronized
     fun places(nowMs: Long, ownSos: Boolean = false): Int {
-        val now = learnt ?: return config.maxLinks
+        val now = learnt?.takeUnless { unknown } ?: return config.maxLinks
         val forgottenMs = if (ownSos && now == 1) config.roomForgottenSosMs else config.roomForgottenMs
         // After a trial that worked the next one does not wait longer.
         if (nowMs - sinceMs < (if (trying) forgottenMs else forgottenMs shl again)) return now
@@ -59,6 +62,7 @@ class LinkRoom(private val config: PlanConfig) {
      */
     @Synchronized
     fun onRefused(peer: String, others: Int, nowMs: Long): Boolean {
+        if (unknown) return false
         if (failed.size < MAX_REMEMBERED) failed += peer
         if (others == 0 || failed.size < 2) return false
         val room = others.coerceAtMost(config.maxLinks)

@@ -61,6 +61,19 @@ class LinkRoomTest {
     }
 
     @Test
+    fun `among many phones a refusal says nothing about room`() {
+        room.around = 40
+        refused(2, 0)
+        assertEquals(6, room.places(1_000))
+        room.around = 12
+        assertEquals("nothing was learnt there", 6, room.places(2_000))
+        refused(2, 3_000)
+        assertEquals(2, room.places(4_000))
+        room.around = 40
+        assertEquals(6, room.places(5_000))
+    }
+
+    @Test
     fun `an SOS gets its place at the first refusal`() {
         assertEquals(LinkSlots.Decision.OpenAfterDropping("m0"), LinkSlots(config).forSos(List(2) { ordinary(it) }, places = 2))
     }

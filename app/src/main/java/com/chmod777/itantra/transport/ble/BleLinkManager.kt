@@ -243,6 +243,7 @@ class BleLinkManager(
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
         slots.ownSos = signal.open || helping
+        room.around = heard.size
         room.onOpen(links.values.filter { it.state == PeerLink.State.READY }.distinctBy { it.peerSessionId.toHex() }.size)
         slots.places = room.places(now, slots.ownSos)
         val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
