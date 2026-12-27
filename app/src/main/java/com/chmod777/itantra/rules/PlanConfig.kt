@@ -158,6 +158,8 @@ data class PlanConfig(
     val doorOpenMs: Long = 4 * SECOND,
     /** Android refused a connection for want of room: after this long one more is tried again. */
     val roomForgottenMs: Long = 2 * MINUTE,
+    /** The same with an own SOS and only one place: one phone after the other would take far too long. */
+    val roomForgottenSosMs: Long = 5 * SECOND,
     /** Before a phone is called again that could not be reached, or whose connection broke soon. */
     val connectPausesMs: List<Long> = listOf(2 * SECOND, 5 * SECOND, 15 * SECOND, 30 * SECOND, 1 * MINUTE, 2 * MINUTE),
     val connectPauseSosMs: Long = 3 * SECOND,

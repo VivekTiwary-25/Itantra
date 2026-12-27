@@ -27,7 +27,8 @@ class LinkSlots(private val config: PlanConfig) {
 
     private fun mayGo(slot: LinkSlot) = !slot.keep && !(slot.greeting && slot.openForMs < config.helloMs)
 
-    fun forSos(open: List<LinkSlot>): Decision {
+    /** [places]: fewer than usual when Android has just refused one more. */
+    fun forSos(open: List<LinkSlot>, places: Int = this.places): Decision {
         // With little room one place stays free, or the helper who accepts cannot come back to say so.
         val filled = if (places < config.maxLinks) (places - 1).coerceAtLeast(1) else places
         if (open.size < filled) return Decision.Open

@@ -242,8 +242,9 @@ class BleLinkManager(
         refreshRadio()
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
-        slots.places = room.places(now)
         slots.ownSos = signal.open || helping
+        room.onOpen(links.values.filter { it.state == PeerLink.State.READY }.distinctBy { it.peerSessionId.toHex() }.size)
+        slots.places = room.places(now, slots.ownSos)
         val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
         val unlinked = heard.filter { (id, o) -> !isLinkedOrConnecting(id, o.hit.device.address) }
         val waiting = unlinked.any { (id, _) -> now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
@@ -330,13 +331,13 @@ class BleLinkManager(
         // A phone that has gone away says nothing about room, and one that is being called may not have any either.
         if (!atOnce && now - (observations[id]?.lastSeenMs ?: 0) > STILL_THERE_MS) return true
         val others = if (atOnce) open.count { it.id != id } else links.count { it.key != id && it.value !in ending }
-        val less = room.onRefused(id, others, atOnce, now)
-        slots.places = room.places(now)
+        val less = room.onRefused(id, others, now)
+        slots.places = room.places(now, slots.ownSos)
         metrics.record("connect_refused", mapOf("peer" to id.take(8), "at_once" to atOnce, "others" to others, "places" to slots.places, "less" to less))
         if (!atOnce) return true
         if (id !in sosLinks) return false
         // The place that this one hopes for is not its own yet.
-        return when (val place = slots.forSos(open.filter { it.id != id })) {
+        return when (val place = slots.forSos(open.filter { it.id != id }, minOf(others, slots.places))) {
             LinkSlots.Decision.Open -> true
             LinkSlots.Decision.Wait -> false
             is LinkSlots.Decision.OpenAfterDropping -> true.also { drop(place.id, "sos") }

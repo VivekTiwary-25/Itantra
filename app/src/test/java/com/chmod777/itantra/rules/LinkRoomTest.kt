@@ -9,12 +9,15 @@ import kotlin.random.Random
 class LinkRoomTest {
     private val config = PlanConfig.DEFAULT
     private val room = LinkRoom(config)
+    private fun refused(others: Int, at: Long) { room.onRefused("a", others, at); room.onRefused("b", others, at) }
     private fun ordinary(i: Int) = LinkSlot("m$i", sos = false, keep = false, openForMs = 100_000)
 
     @Test
-    fun `a refusal beside two connections means room for two`() {
+    fun `two phones that refuse beside two connections mean room for two`() {
         assertEquals(6, room.places(0))
-        assertTrue(room.onRefused("a", others = 2, atOnce = true, nowMs = 0))
+        repeat(5) { assertFalse(room.onRefused("a", others = 2, nowMs = 0)) }
+        assertEquals("one that refuses may be full itself, or far away", 6, room.places(0))
+        assertTrue(room.onRefused("b", others = 2, nowMs = 0))
         assertEquals(2, room.places(1_000))
     }
 
@@ -37,43 +40,61 @@ class LinkRoomTest {
     }
 
     @Test
-    fun `one phone that cannot be reached says nothing about room`() {
-        repeat(5) { assertFalse(room.onRefused("far", others = 3, atOnce = false, nowMs = 0)) }
-        assertEquals(6, room.places(0))
-        assertTrue(room.onRefused("far too", others = 3, atOnce = false, nowMs = 0))
-        assertEquals(3, room.places(0))
+    fun `in a crowd of full phones what is really open counts`() {
+        for ((i, others) in listOf(4, 3, 1).withIndex()) refused(others, 1_000L * i)
+        assertEquals(1, room.places(5_000))
+        room.onOpen(4)
+        assertEquals(4, room.places(6_000))
+        room.onOpen(2)
+        assertEquals("fewer open says nothing", 4, room.places(7_000))
+    }
+
+    @Test
+    fun `with an own SOS a single place is not believed for long`() {
+        refused(1, 0)
+        assertEquals(1, room.places(119_000))
+        assertEquals(2, room.places(119_000, ownSos = true))
+        assertEquals("then the usual time again", 2, room.places(130_000, ownSos = true))
+        refused(1, 130_000)
+        assertEquals("twice as long", 1, room.places(139_000, ownSos = true))
+        assertEquals(2, room.places(140_000, ownSos = true))
+    }
+
+    @Test
+    fun `an SOS gets its place at the first refusal`() {
+        assertEquals(LinkSlots.Decision.OpenAfterDropping("m0"), LinkSlots(config).forSos(List(2) { ordinary(it) }, places = 2))
     }
 
     @Test
     fun `unless something else worked in between`() {
-        room.onRefused("a", 3, false, 0)
+        room.onRefused("a", 3, 0)
         room.onConnected(others = 3)
-        room.onRefused("b", 3, false, 0)
+        room.onRefused("b", 3, 0)
         assertEquals(6, room.places(0))
     }
 
     @Test
     fun `after a while one more is tried, later each time it is refused`() {
-        room.onRefused("a", 2, true, 0)
+        refused(2, 0)
         assertEquals(2, room.places(119_000))
         assertEquals(3, room.places(120_000))
-        room.onRefused("a", 2, true, 121_000)
-        room.onRefused("b", 2, true, 122_000)
+        refused(2, 121_000)
+        refused(2, 121_000)
         assertEquals("twice as long now", 2, room.places(121_000 + 239_000))
         assertEquals(3, room.places(121_000 + 240_000))
     }
 
     @Test
     fun `when the headphones are gone all places come back`() {
-        room.onRefused("a", 1, true, 0)
+        refused(1, 0)
         for (others in 1..5) room.onConnected(others)
         assertEquals(6, room.places(0))
     }
 
     @Test
-    fun `there is always one place`() {
-        room.onRefused("a", 0, true, 0)
-        assertEquals(1, room.places(0))
+    fun `a refusal beside nothing says nothing about room`() {
+        refused(0, 0)
+        assertEquals(6, room.places(0))
     }
 
     @Test

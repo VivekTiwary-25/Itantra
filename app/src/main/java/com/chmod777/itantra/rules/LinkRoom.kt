@@ -5,23 +5,27 @@ import kotlin.random.Random
 /**
  * How many connections this phone has room for. Headphones, a watch or a mouse take some, and Android
  * does not say how many are left: it only refuses the next one. So this is learnt from refusals, and
- * after a while one more is tried again.
+ * after a while one more is tried again. A refusal can also mean that the other phone is full, and Android
+ * does not say which of the two it was. So it takes two phones, and what is really open counts for more.
  */
 class LinkRoom(private val config: PlanConfig) {
     private var learnt: Int? = null
-    private var untilMs = 0L
+    private var sinceMs = 0L
     private var again = 0
     /** One place more than is known to work is being tried. */
     private var trying = false
-    /** Phones that could not be reached in time, since the last connection that worked. */
-    private val unreached = HashSet<String>()
+    /** Phones that refused or could not be reached, since the last connection that worked. */
+    private val failed = HashSet<String>()
 
+    /** [ownSos]: this phone's user needs help or is on the way to someone. */
     @Synchronized
-    fun places(nowMs: Long): Int {
+    fun places(nowMs: Long, ownSos: Boolean = false): Int {
         val now = learnt ?: return config.maxLinks
-        if (nowMs < untilMs) return now
+        val forgottenMs = if (ownSos && now == 1) config.roomForgottenSosMs else config.roomForgottenMs
+        // After a trial that worked the next one does not wait longer.
+        if (nowMs - sinceMs < (if (trying) forgottenMs else forgottenMs shl again)) return now
         // One more at a time. If that is refused too, the next try comes later.
-        untilMs = nowMs + config.roomForgottenMs
+        sinceMs = nowMs
         learnt = (now + 1).takeIf { it < config.maxLinks }
         trying = true
         return learnt ?: config.maxLinks
@@ -30,7 +34,7 @@ class LinkRoom(private val config: PlanConfig) {
     /** A connection was made beside [others] that are open. */
     @Synchronized
     fun onConnected(others: Int) {
-        unreached.clear()
+        failed.clear()
         val now = learnt ?: return
         if (others + 1 < now) return
         learnt = (others + 1).takeIf { it < config.maxLinks }
@@ -38,25 +42,33 @@ class LinkRoom(private val config: PlanConfig) {
         again = 0
     }
 
+    /** So many phones are connected now, also those that connected to this one. */
+    @Synchronized
+    fun onOpen(count: Int) {
+        val now = learnt ?: return
+        if (count <= now) return
+        failed.clear()
+        learnt = count.takeIf { it < config.maxLinks }
+        trying = false
+        again = 0
+    }
+
     /**
-     * Beside [others] that are open or being made, one more did not work. [atOnce]: Android said no
-     * straight away, more than once. Otherwise the phone may just be far away, and it takes two of them.
+     * Beside [others] that are open or being made, one more did not work: refused at once, or not reached in time.
      * True when this phone now believes in less room than before.
      */
     @Synchronized
-    fun onRefused(peer: String, others: Int, atOnce: Boolean, nowMs: Long): Boolean {
-        if (!atOnce) {
-            if (unreached.size < MAX_REMEMBERED) unreached += peer
-            if (others == 0 || unreached.size < 2) return false
-        }
-        val room = others.coerceIn(1, config.maxLinks)
+    fun onRefused(peer: String, others: Int, nowMs: Long): Boolean {
+        if (failed.size < MAX_REMEMBERED) failed += peer
+        if (others == 0 || failed.size < 2) return false
+        val room = others.coerceAtMost(config.maxLinks)
         val before = learnt ?: config.maxLinks
         if (room >= before) return false
         again = if (trying) (again + 1).coerceAtMost(MAX_AGAIN) else 0
         trying = false
         learnt = room.takeIf { it < config.maxLinks }
-        untilMs = nowMs + (config.roomForgottenMs shl again)
-        unreached.clear()
+        sinceMs = nowMs
+        failed.clear()
         return true
     }
 
