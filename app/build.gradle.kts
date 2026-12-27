@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Every build that leaves the laptop needs a higher number, or phones refuse the update.
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         // Shown in Settings and in reports, so that everybody can say which build they have. A plus sign means changes that are not committed.
         resValue("string", "build_commit", providers.exec {
             workingDir = rootDir

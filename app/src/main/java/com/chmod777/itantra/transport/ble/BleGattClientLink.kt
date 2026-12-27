@@ -150,7 +150,7 @@ class BleGattClientLink(
             closeGatt()
             if (status in NO_ROOM && clock.elapsedMs() - startedMs < AT_ONCE_MS) refusedAtOnce++
             if (status in NO_ROOM && refusedAtOnce >= 2 && !onRefused(true)) throw LinkClosedException("no room for another connection (status $status)")
-            if (attempt >= config.gattRetryBackoffMs.size && refusedAtOnce < 2) onRefused(false)
+            if (attempt == 1 && refusedAtOnce == 0) onRefused(false)
             if (attempt >= config.gattRetryBackoffMs.size) throw LinkClosedException("GATT connect failed after ${attempt + 1} attempts (last status $status)")
             delay(config.gattRetryBackoffMs[attempt++])
         }
