@@ -72,7 +72,7 @@ internal object Ears {
                     }
                 }
             },
-            newSource(),
+            SteadySource(SystemClock::elapsedRealtime, newSource()),
         )
         if (!next.start()) return false
         microphone = next

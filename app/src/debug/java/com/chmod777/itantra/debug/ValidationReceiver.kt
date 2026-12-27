@@ -86,6 +86,9 @@ class ValidationReceiver : BroadcastReceiver() {
                 handles.forEach { it.close() }
                 write(context, "links_dropped", mapOf("count" to handles.size))
             }
+            // What headphones do to a phone when they connect: another service comes and goes in its list.
+            "gatt_service" -> write(context, "gatt_service", mapOf("on" to intent.getBooleanExtra("on", true), "ok" to OtherGattService.set(context, intent.getBooleanExtra("on", true))))
+            "miss_service_changes" -> SessionFaultInjection.missServiceChanges = intent.getBooleanExtra("on", true)
             // As if those phones were out of range. Short IDs, with commas between. Empty: everybody is in range again.
             "out_of_range" -> {
                 SessionFaultInjection.outOfRange = intent.getStringExtra("ids").orEmpty().split(',').filter { it.isNotBlank() }.toSet()

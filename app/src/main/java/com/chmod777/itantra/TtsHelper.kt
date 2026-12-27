@@ -168,8 +168,16 @@ class TtsHelper(private val context: Context) {
                     audible = true
                     it.play()
                 }
-                written += write(playing, samples, rate, stopped)
-                if (i < text.chunks.lastIndex) written += write(playing, FloatArray(rate * PAUSE_MS / 1000), rate, stopped)
+                val heard = write(playing, samples, rate, stopped)
+                written += heard
+                if (heard < samples.size && !stopped()) {
+                    // The output broke off, for example when headphones came or went. The rest is said on a new one.
+                    Log.w(TAG, "playback broke off, starting again")
+                    close(playing)
+                    val rest = samples.copyOfRange(heard, samples.size)
+                    written = open(rate).also { track = it; it.play() }.let { write(it, rest, rate, stopped) }
+                }
+                if (i < text.chunks.lastIndex) written += write(track ?: playing, FloatArray(rate * PAUSE_MS / 1000), rate, stopped)
             }
             track?.let { if (!stopped()) awaitDrain(it, written, rate) }
             Log.d(TAG, "playback end samples=$written stopped=${stopped()}")

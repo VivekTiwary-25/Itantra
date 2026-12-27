@@ -7,6 +7,8 @@ import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.ConnectPauses
+import com.chmod777.itantra.rules.LinkRoom
 import com.chmod777.itantra.rules.LinkSlot
 import com.chmod777.itantra.rules.LinkSlots
 import com.chmod777.itantra.rules.Pace
@@ -82,6 +84,8 @@ class BleLinkManager(
     /** Device addresses with a client attempt in flight: one GATT client per peer device, ever. */
     private val connectingAddresses = ConcurrentHashMap.newKeySet<String>()
     private val slots = LinkSlots(plan)
+    private val room = LinkRoom(plan)
+    private val pauses = ConnectPauses(plan)
     @Volatile private var wanted: Set<String> = emptySet()
     @Volatile private var kept: Set<String> = emptySet()
     /** Peers this phone connected to because of an SOS. */
@@ -232,6 +236,7 @@ class BleLinkManager(
         refreshRadio()
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
+        slots.places = room.places(now)
         val sosNearby = signal.open || helping || heard.any { it.value.hit.payload.sosActive }
         val unlinked = heard.filter { (id, o) -> !isLinkedOrConnecting(id, o.hit.device.address) }
         val waiting = unlinked.any { (id, _) -> now - (lastVisitMs[id] ?: Long.MIN_VALUE / 2) > REVISIT_MS }
@@ -276,7 +281,7 @@ class BleLinkManager(
             attemptsInLastMinute = attemptLimiter.count(id, now),
             forSos = forSos,
         )
-        if (decision != ConnectionRolePolicy.Decision.INITIATE) return
+        if (decision != ConnectionRolePolicy.Decision.INITIATE || !pauses.mayTry(id, now, forSos)) return
         val open = openSlots(now)
         when (val place = if (forSos) slots.forSos(open) else slots.forMessages(open, sosNearby)) {
             LinkSlots.Decision.Wait -> return
@@ -292,19 +297,32 @@ class BleLinkManager(
         val address = observation.hit.device.address
         if (!connectingAddresses.add(address)) return
         connecting += id
-        val link = BleGattClientLink(context, observation.hit.device, observation.hit.payload.shortId, localShortId, config, clock, metrics)
+        val link = BleGattClientLink(context, observation.hit.device, observation.hit.payload.shortId, localShortId, config, clock, metrics, scope) { atOnce -> onRefused(id, atOnce) }
         metrics.record("connect_attempt", mapOf("peer" to id.take(8), "link" to link.linkId))
         scope.launch {
             try {
                 link.connect()
+                room.onConnected(openSlots(clock.elapsedMs()).count { it.id != id })
                 register(link, observation.hit.device.address)
             } catch (e: LinkClosedException) {
                 metrics.record("connect_failed", mapOf("peer" to id.take(8), "cause" to e.message))
+                pauses.onTrouble(id, clock.elapsedMs())
             } finally {
                 connecting -= id
                 connectingAddresses -= address
             }
         }
+    }
+
+    /** While it goes on trying, a phone that is needed for an SOS already gets the place of another one. */
+    private fun onRefused(id: String, atOnce: Boolean) {
+        val now = clock.elapsedMs()
+        val open = openSlots(now)
+        val others = open.count { it.id != id }
+        val less = room.onRefused(id, others, atOnce, now)
+        slots.places = room.places(now)
+        metrics.record("connect_refused", mapOf("peer" to id.take(8), "at_once" to atOnce, "others" to others, "places" to slots.places, "less" to less))
+        if (atOnce && id in sosLinks) (slots.forSos(open) as? LinkSlots.Decision.OpenAfterDropping)?.takeIf { it.id != id }?.let { drop(it.id, "sos") }
     }
 
     /**
@@ -343,6 +361,7 @@ class BleLinkManager(
             linkedAddresses.remove(link)
             nameIsFree(peerId)
             lastVisitMs[peerId] = clock.elapsedMs()
+            if (link.broke && clock.elapsedMs() - link.readyAtNs / 1_000_000 < plan.steadyLinkMs) pauses.onTrouble(peerId, clock.elapsedMs()) else pauses.onGood(peerId)
             // Two phones often connect to each other at the same moment, and one of the two connections is ended
             // before its handshake. That says nothing about the phone: the other connection will.
             if (!link.greeting) neverAnswered -= peerId

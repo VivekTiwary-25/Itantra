@@ -96,7 +96,7 @@ class FragmentReassembler(private val config: ProtocolConfig) {
         class Rejected(val reason: String) : Result
     }
 
-    private class Partial(val count: Int, val startedAtMs: Long) {
+    private class Partial(val count: Int, var lastPartAtMs: Long) {
         val parts = arrayOfNulls<ByteArray>(count)
         var received = 0
         var bytes = 0
@@ -149,6 +149,7 @@ class FragmentReassembler(private val config: ProtocolConfig) {
         }
         partial.parts[fragment.index] = fragment.payload
         partial.received++
+        partial.lastPartAtMs = nowMs
         partial.bytes += fragment.payload.size
         bufferedBytes += fragment.payload.size
         if (partial.received < partial.count) return Result.Pending
@@ -163,9 +164,9 @@ class FragmentReassembler(private val config: ProtocolConfig) {
         return Result.Complete(frame)
     }
 
-    /** Discards reassemblies older than the timeout; returns how many were dropped. */
+    /** Discards frames of which nothing more came for too long; returns how many were dropped. */
     fun sweep(nowMs: Long): Int {
-        val expired = partials.filterValues { nowMs - it.startedAtMs > config.reassemblyTimeoutMs }.keys.toList()
+        val expired = partials.filterValues { nowMs - it.lastPartAtMs > config.reassemblyTimeoutMs }.keys.toList()
         expired.forEach { drop(it) }
         return expired.size
     }

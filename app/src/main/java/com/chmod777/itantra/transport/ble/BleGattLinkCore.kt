@@ -81,6 +81,9 @@ abstract class BleGattLinkCore(
     private val helloReceived = CompletableDeferred<ByteArray>()
     protected val openedAtNs: Long = clock.monotonicNs()
 
+    @Volatile final override var heardAtMs = 0L
+        private set
+
     /** When this link turned READY (this phone's monotonic clock); 0 before that. */
     @Volatile var readyAtNs: Long = 0L
         private set
@@ -100,6 +103,10 @@ abstract class BleGattLinkCore(
 
     @Volatile protected var keepConnectionOnRelease = false
 
+    /** It broke, or stopped working. Nobody meant to end it. */
+    @Volatile internal var broke = false
+        private set
+
     /** Starts one GATT write/indication. Returns false when Android refused to start it. */
     protected abstract fun startFragmentWrite(fragment: ByteArray): Boolean
 
@@ -115,7 +122,7 @@ abstract class BleGattLinkCore(
         // Only the GATT client knows the negotiated MTU for certain; it tells the server.
         writeFrameRaw(LinkFrame.hello(localShortId, if (role == LinkRole.INITIATOR) attMtu else null).encode())
         val peerId = try {
-            withTimeout(config.gattOperationTimeoutMs * 2) { helloReceived.await() }
+            withTimeout(config.helloTimeoutMs) { helloReceived.await() }
         } catch (e: TimeoutCancellationException) {
             throw LinkClosedException("no HELLO from peer", e)
         }
@@ -145,6 +152,7 @@ abstract class BleGattLinkCore(
 
     private suspend fun writeOneFragment(fragment: ByteArray) {
         var attempt = 0
+        var refusedMs = 0L
         while (true) {
             if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) throw LinkClosedException("link closed mid-frame")
             val completion = CompletableDeferred<Boolean>()
@@ -160,16 +168,21 @@ abstract class BleGattLinkCore(
             if (!started) {
                 pendingWrite = null
                 // Android returns false/busy when an operation is still settling; back off briefly.
-                if (++attempt > 5) {
+                if (refusedMs >= config.gattBusyMs) {
                     failAndClose("GATT refused to start a write")
                     throw LinkClosedException("GATT write could not start")
                 }
-                kotlinx.coroutines.delay(15L * attempt)
+                val pause = (refusedMs / 4).coerceIn(15, 250)
+                refusedMs += pause
+                kotlinx.coroutines.delay(pause)
                 continue
             }
+            val startedMs = clock.elapsedMs()
             val ok = try {
                 withTimeout(config.gattOperationTimeoutMs) { completion.await() }
             } catch (e: TimeoutCancellationException) {
+                // Not this limit but the shorter one of a goodbye.
+                if (clock.elapsedMs() - startedMs < config.gattOperationTimeoutMs) throw e
                 failAndClose("GATT write timed out")
                 throw LinkClosedException("GATT write timeout", e)
             } finally {
@@ -190,6 +203,7 @@ abstract class BleGattLinkCore(
 
     /** Android callback thread: raw fragment bytes arrived from the peer. */
     protected fun onFragmentReceived(bytes: ByteArray) {
+        heardAtMs = clock.elapsedMs()
         val result = synchronized(reassembler) { reassembler.accept(bytes, clock.elapsedMs()) }
         when (result) {
             is FragmentReassembler.Result.Complete -> onFrame(result.frame)
@@ -216,7 +230,7 @@ abstract class BleGattLinkCore(
             return
         }
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
-        if (frame.size == 1 && frame[0].toInt() == LinkFrameType.BYE.wire) return onTransportDisconnected("the other phone ended it")
+        if (frame.size == 1 && frame[0].toInt() == LinkFrameType.BYE.wire) return onTransportDisconnected("the other phone ended it", broke = false)
         // Frames arriving just before this side turns READY (the peer finished HELLO first)
         // are queued, not dropped: the next frame is usually Noise message 1.
         metrics.record("frame_rx", mapOf("link" to linkId, "type" to (frame[0].toInt() and 0xFF), "bytes" to frame.size))
@@ -231,13 +245,15 @@ abstract class BleGattLinkCore(
     protected fun failAndClose(reason: String) {
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
         mark("link_failed", mapOf("cause" to reason))
+        broke = true
         mutableState.value = PeerLink.State.FAILED
         shutdown()
     }
 
     /** Called by subclasses when Android reports the connection is gone. */
-    protected fun onTransportDisconnected(reason: String) {
+    protected fun onTransportDisconnected(reason: String, broke: Boolean = true) {
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
+        this.broke = broke
         mark("link_disconnected", mapOf("cause" to reason))
         mutableState.value = PeerLink.State.CLOSED
         shutdown()
@@ -260,6 +276,11 @@ abstract class BleGattLinkCore(
             runCatching { withTimeout(BYE_MS) { writeFrameRaw(LinkFrame(LinkFrameType.BYE, ByteArray(0)).encode()) } }
         }
         close()
+    }
+
+    final override suspend fun endUnanswered() {
+        broke = true
+        closeAndTell()
     }
 
     final override suspend fun close() {

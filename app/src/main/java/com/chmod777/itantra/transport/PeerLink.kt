@@ -48,6 +48,12 @@ interface PeerLink {
 
     suspend fun close()
 
+    /** Ends a connection on which only one direction may still work, and tells the other phone if that is possible. */
+    suspend fun endUnanswered() = close()
+
+    /** When anything last arrived, by [com.chmod777.itantra.dtn.DtnClock.elapsedMs]. Also a part of a frame. 0: not known. */
+    val heardAtMs: Long get() = 0
+
     /**
      * The handshake proved that this link and [older] lead to the same phone. True: this one takes its place.
      * False: both phones called at the same moment, and the older one is the one that both of them keep.

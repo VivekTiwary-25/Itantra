@@ -44,6 +44,8 @@ class InMemoryPeerLink private constructor(
 
     var tamper: ((ByteArray) -> ByteArray?)? = null
     val sentFrames = mutableListOf<ByteArray>()
+    /** As on two real phones: every send reports success, and nothing arrives any more. */
+    @Volatile var intoTheVoid = false
     /** How long the radio needs for one frame. */
     var msPerFrame = 0L
     val fragmentsSent = AtomicInteger()
@@ -59,6 +61,7 @@ class InMemoryPeerLink private constructor(
         val fragments = FragmentCodec.fragment(frame, connectionSessionId, frameIds.getAndIncrement(), attPayloadBytes, config)
         fragments.forEach { fragment ->
             fragmentsSent.incrementAndGet()
+            if (intoTheVoid) return@forEach
             val delivered = tamper?.invoke(fragment) ?: if (tamper == null) fragment else null
             if (delivered != null) remote.receiveFragment(delivered)
         }

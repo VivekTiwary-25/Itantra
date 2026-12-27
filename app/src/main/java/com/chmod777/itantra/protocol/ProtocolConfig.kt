@@ -16,9 +16,17 @@ data class ProtocolConfig(
     val maxFragmentsPerFrame: Int = 4096,
     val maxReassemblyBytesPerPeer: Int = 64 * 1024,
     val maxConcurrentReassembliesPerPeer: Int = 2,
-    val reassemblyTimeoutMs: Long = 10_000,
+    /** Since the last part came. A long message beside music or a call takes longer than this as a whole. */
+    val reassemblyTimeoutMs: Long = 20_000,
     val requestedAttMtu: Int = 517,
-    val gattOperationTimeoutMs: Long = 5_000,
+    /**
+     * One write or one setup step. Slow is not dead: beside music or a call one took 4 s. When the other phone
+     * is really gone, Android says so by itself after a few seconds, or gives up after 30.
+     */
+    val gattOperationTimeoutMs: Long = 15_000,
+    /** Android may be busy with something else for a moment and refuse to begin a write. */
+    val gattBusyMs: Long = 3_000,
+    val helloTimeoutMs: Long = 15_000,
     val gattConnectTimeoutMs: Long = 12_000,
     val linkSetupTimeoutMs: Long = 20_000,
     val gattRetryBackoffMs: List<Long> = listOf(500, 1_500, 4_000),
@@ -32,8 +40,20 @@ data class ProtocolConfig(
     val minScanStartIntervalMs: Long = 6_000,
     val maxScanStartsPer30s: Int = 4,
 
+    // --- Does the other phone still hear this one? See rules/LinkHealth. ---
+    val linkTickMs: Long = 1_000,
+    /** An idle connection proves this often that both directions work. */
+    val linkProofEveryMs: Long = 60_000,
+    val linkCheckAfterMessageMs: Long = 10_000,
+    val linkCheckAfterSosMs: Long = 3_000,
+    /** For one answer. A slow connection gets more. */
+    val linkAnswerMs: Long = 7_000,
+    val linkQuestions: Int = 2,
+
     // --- Noise hop security (spec §9, audit #6) ---
+    /** For each message of the handshake, so a slow phone gets its time and a silent one does not. */
     val noiseHandshakeTimeoutMs: Long = 10_000,
+    val noiseHandshakeAtMostMs: Long = 30_000,
     val noiseHandshakesPerPeerPerMinute: Int = 6,
     val maxMalformedFramesPerSession: Int = 3,
 

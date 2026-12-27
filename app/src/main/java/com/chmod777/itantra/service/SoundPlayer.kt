@@ -8,6 +8,8 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.VolumeShaper
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -31,7 +33,9 @@ class SoundPlayer(context: Context) {
     }
 
     /** [onDone] runs only when the tone ended by itself, on the main thread. */
-    fun start(tone: Tone, onDone: () -> Unit) {
+    fun start(tone: Tone, onDone: () -> Unit) = start(tone, onDone, MAX_AGAIN)
+
+    private fun start(tone: Tone, onDone: () -> Unit, again: Int) {
         stop()
         val alarm = tone == Tone.ALARM || tone == Tone.PRIORITY
         val (type, usage) = when (tone) {
@@ -54,13 +58,19 @@ class SoundPlayer(context: Context) {
                 next.setDataSource(app, source)
                 next.isLooping = tone != Tone.CHIME
                 next.setOnCompletionListener { onDone() }
-                next.setOnErrorListener { _, _, _ -> onDone(); true }
+                next.setOnErrorListener { _, what, _ ->
+                    NetworkingRuntime.metrics.record("tone_broke", mapOf("tone" to tone.name, "what" to what, "again" to again))
+                    // Headphones that come or go must not end an alarm that nobody has answered.
+                    if (next === player && again > 0 && tone != Tone.CHIME) start(tone, onDone, again - 1) else if (next === player) onDone()
+                    true
+                }
                 next.prepare()
                 if (hushed) next.setVolume(0f, 0f)
                 // Never a sudden full blast, least of all into someone's earphones.
                 if (alarm) next.createVolumeShaper(GENTLE).apply(VolumeShaper.Operation.PLAY)
                 next.start()
                 player = next
+                noteRoute(next, tone)
                 return
             } catch (e: Exception) {
                 next.release()
@@ -78,6 +88,12 @@ class SoundPlayer(context: Context) {
         alarmVolume.putBack()
     }
 
+    /** Only the kind of output, never its name: 2 is the loudspeaker, 3 and 4 wired, 7 and 8 Bluetooth. */
+    private fun noteRoute(playing: MediaPlayer, tone: Tone) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        playing.addOnRoutingChangedListener({ NetworkingRuntime.metrics.record("sound_route", mapOf("tone" to tone.name, "output" to it.routedDevice?.type)) }, Handler(Looper.getMainLooper()))
+    }
+
     fun buzz(buzz: Buzz) = vibrate(VibrationEffect.createOneShot(if (buzz == Buzz.SHORT) 120 else 350, VibrationEffect.DEFAULT_AMPLITUDE), AudioAttributes.USAGE_NOTIFICATION)
 
     private fun vibrate(effect: VibrationEffect, usage: Int) {
@@ -91,6 +107,7 @@ class SoundPlayer(context: Context) {
         /** Only the tests on someone's own phone set this: everything happens as always, but nothing is heard. */
         @Volatile var hushed = false
 
+        private const val MAX_AGAIN = 3
         private val GENTLE = VolumeShaper.Configuration.Builder().setDuration(10_000).setCurve(floatArrayOf(0f, 1f), floatArrayOf(0.3f, 1f)).setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR).build()
 
         /** "Total silence": not even an alarm may sound, and only the user can change that. */

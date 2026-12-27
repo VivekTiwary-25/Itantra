@@ -231,7 +231,7 @@ class BleGattServerLink internal constructor(
     internal fun detachUnused(reason: String = "central never enabled indications") {
         detached = true
         mark("server_link_unused_detached", mapOf("cause" to reason))
-        onTransportDisconnected(reason)
+        onTransportDisconnected(reason, broke = false)
     }
 
     /** Link-layer address, used only inside `transport/ble` to avoid duplicate links. */

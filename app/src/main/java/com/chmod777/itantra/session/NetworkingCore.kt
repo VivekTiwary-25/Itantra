@@ -1,15 +1,19 @@
 package com.chmod777.itantra.session
 
 import com.chmod777.itantra.crypto.NoiseStaticKey
+import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.dtn.DtnEncounter
 import com.chmod777.itantra.dtn.DtnEvent
 import com.chmod777.itantra.dtn.DtnNode
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.FrameType
+import com.chmod777.itantra.protocol.ProbeEchoFrame
+import com.chmod777.itantra.protocol.ProbeFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
+import com.chmod777.itantra.rules.LinkHealth
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
 import com.chmod777.itantra.transport.PeerLink
@@ -134,6 +138,10 @@ class NetworkingCore(
     }
 
     private suspend fun runSession(secure: SecureSession) = coroutineScope {
+        val health = LinkHealth(config, clock.elapsedMs())
+        var heardAtMs = clock.elapsedMs()
+        // Only an answer to the newest question counts, so that a late one cannot cover for what was sent since.
+        var question: ByteArray? = null
         val handle = object : SessionHandle {
             override val peerSessionKey = secure.peerSessionKey
             override val linkId = secure.link.linkId
@@ -145,7 +153,10 @@ class NetworkingCore(
             override val openedAtNs = clock.monotonicNs()
             override val negotiatedMtu get() = secure.link.negotiatedMtu
             override val weCalled get() = secure.link.role == LinkRole.INITIATOR
-            override suspend fun sendFrame(frame: ProtocolFrame) = secure.send(frame.encode())
+            override suspend fun sendFrame(frame: ProtocolFrame) {
+                secure.send(frame.encode())
+                if (frame.type.matters) health.onSent(urgent = frame.type.isSos)
+            }
             override suspend fun close() = secure.close()
         }
         val encounter = DtnEncounter(dtn, handle, handle.peerSessionKey, config, clock, metrics)
@@ -186,7 +197,37 @@ class NetworkingCore(
                 secure.close()
             }
         }
+        val checking = launch {
+            try {
+                while (true) {
+                    delay(config.linkTickMs)
+                    val now = clock.elapsedMs()
+                    when (health.tick(now, maxOf(heardAtMs, secure.link.heardAtMs))) {
+                        LinkHealth.Step.NOTHING -> Unit
+                        LinkHealth.Step.ASK -> {
+                            val id = Primitives.randomBytes(ProbeFrame.PROBE_ID_BYTES)
+                            question = id
+                            metrics.record("link_check", mapOf("link" to handle.linkId, "question" to health.asked + 1, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))
+                            secure.send(ProbeFrame(id, hopsRemaining = 0, hopsTraversed = 0, echoPayload = false, payload = ByteArray(0)).encode())
+                            clock.elapsedMs().let { health.onAsked(it, it - now) }
+                        }
+                        LinkHealth.Step.END -> {
+                            metrics.record("link_silent", mapOf("link" to handle.linkId, "questions" to health.asked, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))
+                            secure.endUnanswered()
+                            return@launch
+                        }
+                    }
+                }
+            } catch (e: LinkClosedException) {
+                secure.close()
+            }
+        }
         suspend fun handleFrame(frame: ProtocolFrame) {
+            if (frame is ProbeEchoFrame && question?.contentEquals(frame.probeId) == true) {
+                question = null
+                health.onAnswer()
+                return
+            }
             if (frame.type.wire < FrameType.SOS_OFFER.wire) {
                 if (!encounter.handle(frame)) throw SessionTerminatedException("peer exceeded DTN limits")
             } else {
@@ -201,6 +242,7 @@ class NetworkingCore(
         var strikes = 0
         try {
             secure.incoming().collect { bytes ->
+                heardAtMs = clock.elapsedMs()
                 val frame = try {
                     ProtocolFrame.decode(bytes, config)
                 } catch (e: MalformedInputException) {
@@ -209,7 +251,7 @@ class NetworkingCore(
                     return@collect
                 }
                 handleEarly()
-                if (frame.type.needsPass && !mayTalk(handle.peerSessionKey)) {
+                if (frame.needsPass && !mayTalk(handle.peerSessionKey)) {
                     // A bundle is only ever sent when this phone asked for it, and it asks nothing yet.
                     if (frame.type != FrameType.BUNDLE && early.size < MAX_EARLY) early.addLast(frame)
                     return@collect
@@ -224,6 +266,7 @@ class NetworkingCore(
             // The channel is not closed: the loop may be just about to wait on it.
             roundLoop.cancel()
             handingOver.cancel()
+            checking.cancel()
             if (encounters[handle.peerSessionKey]?.handle === handle) {
                 encounters.remove(handle.peerSessionKey)
                 roundRequests.remove(handle.peerSessionKey)
@@ -260,7 +303,10 @@ class NetworkingCore(
 
     private companion object {
         const val MAX_EARLY = 40
-        /** Everything but an SOS and the pass itself. */
-        val FrameType.needsPass get() = this != FrameType.APP_PASS && !name.startsWith("SOS_")
+        val FrameType.isSos get() = name.startsWith("SOS_")
+        /** Everything but an SOS, the pass itself, and the question whether this connection still works. */
+        val ProtocolFrame.needsPass get() = type != FrameType.APP_PASS && !type.isSos && type != FrameType.PROBE_ECHO && !(this is ProbeFrame && hopsRemaining == 0)
+        /** Not worth a question of their own: an empty list is sent every half minute, and a probe is itself one. */
+        val FrameType.matters get() = this != FrameType.INVENTORY_END && this != FrameType.PROBE && this != FrameType.PROBE_ECHO
     }
 }

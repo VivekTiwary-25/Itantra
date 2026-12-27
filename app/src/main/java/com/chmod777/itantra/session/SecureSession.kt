@@ -116,6 +116,12 @@ class SecureSession private constructor(
         transport.destroy()
     }
 
+    /** The other phone does not answer any more, but may still hear that this is over. */
+    suspend fun endUnanswered() {
+        link.endUnanswered()
+        close()
+    }
+
     companion object {
         /**
          * Runs the XX handshake on a READY link. The link's [LinkRole.INITIATOR] side is
@@ -135,12 +141,12 @@ class SecureSession private constructor(
             val handshake = NoiseHandshake(link.role, staticKey, localCapabilities.encode())
             try {
                 var peerPayload: ByteArray? = null
-                withTimeout(config.noiseHandshakeTimeoutMs) {
+                withTimeout(config.noiseHandshakeAtMostMs) {
                     while (!handshake.isComplete) {
                         if (handshake.needsWrite) {
                             link.send(LinkFrame(LinkFrameType.NOISE_HANDSHAKE, handshake.writeMessage()).encode())
                         } else if (handshake.needsRead) {
-                            val frame = LinkFrame.decode(inbound.receive())
+                            val frame = LinkFrame.decode(withTimeout(config.noiseHandshakeTimeoutMs) { inbound.receive() })
                             if (frame.type != LinkFrameType.NOISE_HANDSHAKE) {
                                 throw MalformedInputException("expected Noise handshake, got ${frame.type}")
                             }
@@ -181,6 +187,9 @@ object SessionFaultInjection {
 
     /** Short IDs of phones to treat as out of range, so that a hop can be tried with all phones on one desk. */
     @Volatile var outOfRange: Set<String> = emptySet()
+
+    /** As if Android had not said that the other phone's services changed. */
+    @Volatile var missServiceChanges = false
 
     fun armCorruptNextFrame() { corruptNext = true }
     fun armReplayNextFrame() { replayNext = true }

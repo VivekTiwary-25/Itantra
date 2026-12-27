@@ -13,12 +13,15 @@ import android.os.Build
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
 import com.chmod777.itantra.transport.PeerLink
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -39,12 +42,17 @@ class BleGattClientLink(
     config: ProtocolConfig,
     clock: DtnClock,
     metrics: MetricsSink,
+    private val scope: CoroutineScope,
+    /** Android did not make the connection. True when it said so at once, more than once. */
+    private val onRefused: (atOnce: Boolean) -> Unit = {},
 ) : BleGattLinkCore(LinkRole.INITIATOR, config, clock, metrics, localShortId, advertisedShortId) {
 
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var clientToServer: BluetoothGattCharacteristic? = null
     @Volatile private var step: CompletableDeferred<Int>? = null
     @Volatile private var connected = CompletableDeferred<Int>()
+    /** Android was asked to pass on what the other phone sends. */
+    @Volatile private var subscribed = false
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -58,6 +66,17 @@ class BleGattClientLink(
                 // A lingering (duplicate-dropped) client is released once Android reports the connection gone.
                 if (keepConnectionOnRelease) closeLingering()
             }
+        }
+
+        /**
+         * The other phone's list of services changed, for example because headphones connected to it. Android
+         * then forgets that this link wants to hear from it: the other phone goes on sending and is told that
+         * all of it arrived. Only a new connection is safe.
+         */
+        override fun onServiceChanged(g: BluetoothGatt) {
+            mark("service_changed", mapOf("state" to state.name))
+            if (!subscribed || SessionFaultInjection.missServiceChanges) return
+            if (state == PeerLink.State.READY) scope.launch { endUnanswered() } else failAndClose("the other phone's services changed")
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -110,7 +129,9 @@ class BleGattClientLink(
 
     private suspend fun connectWithRetry() {
         var attempt = 0
+        var refusedAtOnce = 0
         while (true) {
+            val startedMs = clock.elapsedMs()
             connected = CompletableDeferred()
             // Still the supported LE connect path for minSdk 26; newer overloads are API-gated.
             @Suppress("DEPRECATION")
@@ -127,6 +148,9 @@ class BleGattClientLink(
             }
             mark("gatt_connect_failed", mapOf("status" to status, "attempt" to attempt))
             closeGatt()
+            if (status in NO_ROOM && clock.elapsedMs() - startedMs < AT_ONCE_MS) refusedAtOnce++
+            if (refusedAtOnce == 2) onRefused(true)
+            if (attempt >= config.gattRetryBackoffMs.size && refusedAtOnce < 2) onRefused(false)
             if (attempt >= config.gattRetryBackoffMs.size) throw LinkClosedException("GATT connect failed after ${attempt + 1} attempts (last status $status)")
             delay(config.gattRetryBackoffMs[attempt++])
         }
@@ -146,6 +170,7 @@ class BleGattClientLink(
         val mtuStatus = runStep("mtu", allowFailure = true) { g.requestMtu(config.requestedAttMtu) }
         mark("mtu_result", mapOf("mtu" to attMtu, "status" to mtuStatus))
 
+        subscribed = true
         if (!g.setCharacteristicNotification(s2c, true)) throw LinkClosedException("setCharacteristicNotification failed")
         val cccd = s2c.getDescriptor(GattProfile.CCCD_UUID) ?: throw LinkClosedException("missing CCCD")
         runStep("cccd_ready") {
@@ -223,6 +248,9 @@ class BleGattClientLink(
 
     companion object {
         private const val MAX_LINGERING = 4
+        private const val AT_ONCE_MS = 3_000L
+        /** What Android answers when it has no room: limit reached (9), no resources (13, 128), and its errors for everything (129, 133, 257). */
+        private val NO_ROOM = setOf(9, 13, 128, 129, 133, 257)
         private val lingering: MutableSet<BleGattClientLink> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
         /** Releases every lingering GATT client (the radio is stopping). */

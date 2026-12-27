@@ -149,6 +149,13 @@ data class PlanConfig(
     /** A new connection may turn out to be the helper who is coming, so for this long it can say who it is. Between two real phones it took 0.5 s at most. */
     val helloMs: Long = 2 * SECOND,
     val shortVisitMs: Long = 10 * SECOND,
+    /** Android refused a connection for want of room: after this long one more is tried again. */
+    val roomForgottenMs: Long = 2 * MINUTE,
+    /** Before a phone is called again that could not be reached, or whose connection broke soon. */
+    val connectPausesMs: List<Long> = listOf(2 * SECOND, 5 * SECOND, 15 * SECOND, 30 * SECOND, 1 * MINUTE, 2 * MINUTE),
+    val connectPauseSosMs: Long = 3 * SECOND,
+    /** A connection that broke, but held at least this long, is made again at once. */
+    val steadyLinkMs: Long = 1 * MINUTE,
     val longVisitMs: Long = 60 * SECOND,
     /** With more phones than this heard in half a minute, ordinary phones signal less often. */
     val crowdAbove: Int = 50,

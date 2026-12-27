@@ -15,23 +15,28 @@ class LinkSlots(private val config: PlanConfig) {
         data object Wait : Decision
     }
 
+    /** As far as this phone knows. Other Bluetooth devices need room too, see [LinkRoom]. */
+    @Volatile var places = config.maxLinks
+
     private fun ordinaryPlaces(sosNearby: Boolean) =
-        config.maxLinks - if (sosNearby) config.linksForSosNearby else config.linksKeptFree
+        if (sosNearby) (places - config.linksForSosNearby).coerceAtLeast(0) else (places - config.linksKeptFree).coerceAtLeast(1)
 
     private fun mayGo(slot: LinkSlot) = !slot.keep && !(slot.greeting && slot.openForMs < config.helloMs)
 
     fun forSos(open: List<LinkSlot>): Decision {
-        if (open.size < config.maxLinks) return Decision.Open
+        // With little room one place stays free, or the helper who accepts cannot come back to say so.
+        val filled = if (places < config.maxLinks) (places - 1).coerceAtLeast(1) else places
+        if (open.size < filled) return Decision.Open
         // Whoever has not said who it is by now is no use to an SOS, even if this phone had picked it.
         val silent = open.filter { it.greeting && mayGo(it) }.maxByOrNull { it.openForMs }
         val ordinary = open.filter { !it.sos && mayGo(it) }.maxByOrNull { it.openForMs }
         // A phone that has been asked keeps the request on its screen, so its connection can go.
         val asked = open.filter { it.sos && mayGo(it) && it.openForMs >= config.sosVisitMs }.maxByOrNull { it.openForMs }
-        return (silent ?: ordinary ?: asked)?.let { Decision.OpenAfterDropping(it.id) } ?: Decision.Wait
+        return (silent ?: ordinary ?: asked)?.let { Decision.OpenAfterDropping(it.id) } ?: if (open.size < places) Decision.Open else Decision.Wait
     }
 
     fun forMessages(open: List<LinkSlot>, sosNearby: Boolean): Decision =
-        if (open.size < config.maxLinks && open.count { !it.sos } < ordinaryPlaces(sosNearby)) Decision.Open else Decision.Wait
+        if (open.size < places && open.count { !it.sos } < ordinaryPlaces(sosNearby)) Decision.Open else Decision.Wait
 
     /**
      * Connections to end now. Other phones connect to this one without asking, so the free places
@@ -41,7 +46,7 @@ class LinkSlots(private val config: PlanConfig) {
      * are here already stay on the screen without a connection.
      */
     fun toDrop(open: List<LinkSlot>, sosNearby: Boolean, othersWaiting: Boolean, sosWaiting: Boolean = false): List<String> {
-        if (sosWaiting && open.size >= config.maxLinks) (forSos(open) as? Decision.OpenAfterDropping)?.let { return listOf(it.id) }
+        if (sosWaiting && open.size >= places) (forSos(open) as? Decision.OpenAfterDropping)?.let { return listOf(it.id) }
         val ordinary = open.filter { !it.sos && mayGo(it) }.sortedByDescending { it.openForMs }
         val tooMany = (open.count { !it.sos } - ordinaryPlaces(sosNearby)).coerceAtLeast(0)
         val over = ordinary.filter { it.openForMs >= config.shortVisitMs }.take(tooMany)
