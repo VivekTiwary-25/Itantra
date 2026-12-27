@@ -327,7 +327,9 @@ class BleLinkManager(
     private fun onRefused(id: String, atOnce: Boolean): Boolean {
         val now = clock.elapsedMs()
         val open = openSlots(now)
-        val others = open.count { it.id != id }
+        // A phone that has gone away says nothing about room, and one that is being called may not have any either.
+        if (!atOnce && now - (observations[id]?.lastSeenMs ?: 0) > STILL_THERE_MS) return true
+        val others = if (atOnce) open.count { it.id != id } else links.count { it.key != id && it.value !in ending }
         val less = room.onRefused(id, others, atOnce, now)
         slots.places = room.places(now)
         metrics.record("connect_refused", mapOf("peer" to id.take(8), "at_once" to atOnce, "others" to others, "places" to slots.places, "less" to less))
@@ -464,6 +466,7 @@ class BleLinkManager(
 
     private companion object {
         const val MIN_SAMPLES = 3
+        const val STILL_THERE_MS = 10_000L
         const val REVISIT_MS = 2 * 60_000L
         const val MAX_VISITS = 1_000
     }
