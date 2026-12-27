@@ -47,7 +47,7 @@ data class ProtocolConfig(
     val linkCheckAfterMessageMs: Long = 10_000,
     val linkCheckAfterSosMs: Long = 3_000,
     /** For one answer. A slow connection gets more. */
-    val linkAnswerMs: Long = 7_000,
+    val linkAnswerMs: Long = 5_000,
     val linkQuestions: Int = 2,
 
     // --- Noise hop security (spec §9, audit #6) ---

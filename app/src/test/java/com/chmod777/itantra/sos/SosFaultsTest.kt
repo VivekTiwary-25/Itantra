@@ -393,6 +393,22 @@ class SosFaultsTest {
     }
 
     @Test
+    fun `an SOS that vanished on a dead connection is sent again on the next one, however late that is`() = world { w ->
+        val asker = w.phone("asker")
+        val helper = w.phone("helper")
+        w.link(asker, helper)
+        asker.losesFrames = true
+        asker.sos.startSos(null, "en")
+        // Longer than a phone has to confirm it.
+        w.run(27)
+        w.unlink(asker, helper)
+        asker.losesFrames = false
+        w.run(3)
+        assertEquals("before, it was left out for a minute", 1, helper.list.size)
+        assertEquals(1, asker.mine!!.askedCount)
+    }
+
+    @Test
     fun `three normal phones at first, every first responder at once, more as time passes`() = world { w ->
         val asker = w.phone("asker")
         val normal = List(20) { w.phone("n$it", signalDbm = -50 - it) }

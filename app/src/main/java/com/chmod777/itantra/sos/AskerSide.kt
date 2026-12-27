@@ -56,6 +56,8 @@ internal class AskerSide(private val s: SosShared) {
         val retryAt = HashMap<String, Long>()
         /** Those of [retryAt] that were never sent the SOS, because no connection to them got that far. */
         val neverMet = HashSet<String>()
+        /** Those of [retryAt] that were sent the SOS and did not confirm it, with the connection it went to. */
+        val unconfirmed = HashMap<String, String>()
         /** Connections that were given the SOS. Only these may answer it. */
         val askedSessions = HashSet<String>()
         /** Those of them that surely have it. */
@@ -246,6 +248,7 @@ internal class AskerSide(private val s: SosShared) {
     private fun ask(own: Incident, now: Long) {
         own.retryAt.values.removeAll { it <= now }
         own.neverMet.retainAll(own.retryAt.keys)
+        own.unconfirmed.keys.retainAll(own.retryAt.keys)
         val heard = s.radio.nearby()
         val silentAt = heard.mapNotNull { phone -> phone.silentAtMs?.let { phone.shortIdHex to it } }.toMap()
         own.asked.entries.filter { (id, asked) ->
@@ -255,6 +258,7 @@ internal class AskerSide(private val s: SosShared) {
             val asked = own.asked.remove(it)
             own.retryAt[it] = now + s.plan.askRetryMs
             if (asked?.offered == false) own.neverMet += it else own.neverMet -= it
+            asked?.sessionKey?.let { key -> own.unconfirmed[it] = key }
         }
         val sessions = s.radio.sessions()
         val byId = sessions.associateBy { it.peerShortIdHex }
@@ -480,6 +484,7 @@ internal class AskerSide(private val s: SosShared) {
         val key = handle.peerSessionKey
         // Not confirmed means it may never have arrived, so it is sent again on the next connection.
         own.asked.values.filter { it.sessionKey == key && !it.confirmed }.forEach { it.sessionKey = null }
+        own.unconfirmed.filterValues { it == key }.keys.toList().forEach { own.unconfirmed -= it; own.retryAt -= it }
         if (own.helperKey == key) {
             // They may still be walking here. Others are asked only if they stay away.
             own.promise?.linkLost(s.now)

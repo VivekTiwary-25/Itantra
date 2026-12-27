@@ -46,7 +46,7 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
         }
         if (asked == 0) return if (awakeMs >= dueMs) Step.ASK else Step.NOTHING
         // The answer may be waiting behind something long that is still coming in.
-        val from = if (asked == 1) heardAwakeMs.coerceIn(askedAtMs, askedAtMs + patienceMs) else askedAtMs
+        val from = if (asked == 1) heardAwakeMs.coerceIn(askedAtMs, askedAtMs + 2 * patienceMs) else askedAtMs
         if (awakeMs - from < patienceMs) return Step.NOTHING
         return if (asked < config.linkQuestions) Step.ASK else Step.END
     }
