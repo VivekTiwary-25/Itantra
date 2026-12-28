@@ -16,8 +16,8 @@ KEEP = 1000  # position table: steps of 80 ms on each side, so recordings up to 
 WEIGHTS = "4bit.bin"
 
 
-def shrink(path, block):
-    """The encoder of a NeMo Conformer with 24 layers, as an ONNX model with its big matrices in 4 bits."""
+def prepare(path):
+    """The encoder of a NeMo Conformer with 24 layers, written so that every big matrix can be shrunk."""
     m = onnx.load(path); g = m.graph
     ini = {i.name: i for i in g.initializer}
 
@@ -54,11 +54,21 @@ def shrink(path, block):
     used = {x for n in nodes for x in n.input}
     keep = [i for i in g.initializer if i.name in used]
     del g.initializer[:]; g.initializer.extend(keep + extra)
+    return m
 
-    # 3. Every matrix in 4 bits.
-    q = MatMulNBitsQuantizer(m, algo_config=DefaultWeightOnlyQuantConfig(block_size=block, is_symmetric=True, accuracy_level=4))
-    q.process()
-    return q.model.model
+
+def shrink(path, block, eight=None):
+    """The same encoder with its big matrices in 4 bits. eight: a rule that says by the name of a matrix product whether it
+    gets 8 bits instead."""
+    m = prepare(path)
+
+    # 3. Every matrix in 4 bits, or 8 where the rule says so.
+    def quantise(m, bits, leave=()):
+        q = MatMulNBitsQuantizer(m, algo_config=DefaultWeightOnlyQuantConfig(block_size=block, is_symmetric=True, accuracy_level=4, bits=bits), nodes_to_exclude=leave)
+        q.process()
+        return q.model.model
+    if eight: m = quantise(m, 8, [n.name for n in m.graph.node if n.op_type == "MatMul" and not eight(n.name)])
+    return quantise(m, 4)
 
 
 def save(model, folder, name):

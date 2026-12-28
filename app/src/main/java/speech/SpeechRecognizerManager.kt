@@ -18,8 +18,6 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private val ctcLanguages = setOf("kn")
 
-    private val indicConformerDir = File(context.filesDir, INDIC_CONFORMER_DIR_NAME)
-
     private var currentModelKey = ""
     private var recognizer: OfflineRecognizer? = null
 
@@ -48,23 +46,29 @@ class SpeechRecognizerManager(private val context: Context) {
      * What one language needs: a vocabulary, the weights it shares with others, and the parts of one of the two decoders.
      * Weights that are not on the phone as a file of their own may be inside the app, as [folder].
      */
-    private inner class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean, val pieces: File? = null, val folder: String? = null) {
+    private inner class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean, val pieces: File? = null, val folder: String? = null, val old: Boolean = false) {
         val weightsInApp get() = folder != null && weights?.isFile == false && inApp.has(folder)
         val missing get() = (parts + tokens + listOfNotNull(weights.takeUnless { weightsInApp })).filterNot { it.isFile }
         val complete get() = missing.isEmpty()
     }
 
     /**
-     * RNN-T where it was measured to be better than CTC on the same recordings, which is every language
-     * but Kannada. CTC also serves a phone that still has only the older files.
+     * RNN-T where it was measured to be better than CTC on the same recordings, which is every language but Kannada.
+     * The encoder is in 4 bits. After an update the files of version 1.3 go on working until the new ones are there.
      */
     private fun indicConformerFiles(language: String): ModelFiles {
-        val tokens = File(indicConformerDir, "languages/$language/tokens.txt")
-        val weights = File(indicConformerDir, "shared/encoder.weights.bin")
-        val ctc = ModelFiles(tokens, weights, listOf(File(indicConformerDir, "$language.onnx")), transducer = false)
-        if (language in ctcLanguages) return ctc
-        val parts = listOf("rnnt-encoder.onnx", "rnnt-decoder.int8.onnx", "$language-joiner.int8.onnx").map { File(indicConformerDir, it) }
-        return ModelFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
+        val new = indicConformerFiles(language, File(context.filesDir, "indicconformer-600m"), "4bit.bin", old = false)
+        if (new.complete) return new
+        return indicConformerFiles(language, File(context.filesDir, "indicconformer"), "shared/encoder.weights.bin", old = true).takeIf { it.complete } ?: new
+    }
+
+    private fun indicConformerFiles(language: String, dir: File, weights: String, old: Boolean): ModelFiles {
+        val ctc = language in ctcLanguages
+        val parts = if (ctc) listOf("$language.onnx") else listOf("rnnt-encoder.onnx", "rnnt-decoder.int8.onnx", "$language-joiner.int8.onnx")
+        return ModelFiles(
+            File(dir, "languages/$language/tokens.txt"), File(dir, weights), parts.map { File(dir, it) },
+            transducer = !ctc, folder = dir.name.takeUnless { old }, old = old,
+        )
     }
 
     /** Parakeet, 600 million parameters, its encoder in 4 bits. It gets more Indian names right than the one with 110 million. */
@@ -77,7 +81,7 @@ class SpeechRecognizerManager(private val context: Context) {
 
     /** The one of version 1.3, 110 million parameters. After an update it goes on working until the new one is there. */
     private val oldEnglish = File(context.filesDir, "parakeet-en").let { dir ->
-        ModelFiles(File(dir, "tokens.txt"), null, listOf("encoder", "decoder", "joiner").map { File(dir, "$it.int8.onnx") }, transducer = true)
+        ModelFiles(File(dir, "tokens.txt"), null, listOf("encoder", "decoder", "joiner").map { File(dir, "$it.int8.onnx") }, transducer = true, old = true)
     }
 
     private fun englishFiles() = if (!newEnglish.complete && oldEnglish.complete) oldEnglish else newEnglish
@@ -91,6 +95,8 @@ class SpeechRecognizerManager(private val context: Context) {
         "en" -> englishFiles().complete
         else -> indicConformerFiles(language).complete
     }
+
+    private fun filesFor(language: String) = if (language == "en") englishFiles() else indicConformerFiles(language)
 
     private fun getRecognizer(language: String, withHints: Boolean): OfflineRecognizer? = synchronized(LOADING) { loaded(language, withHints) }
 
@@ -113,7 +119,7 @@ class SpeechRecognizerManager(private val context: Context) {
         hintsLoaded = false
 
         // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
-        val files = if (language == "en") englishFiles() else indicConformerFiles(language)
+        val files = filesFor(language)
         val modelConfig = run {
             val missing = files.missing
             if (missing.isNotEmpty()) {
@@ -164,7 +170,7 @@ class SpeechRecognizerManager(private val context: Context) {
     private fun unpackInstead(language: String, withHints: Boolean): OfflineRecognizer? {
         inApp.failed()
         SpeechSetup.start(context, again = true)
-        val files = if (language == "en") englishFiles() else indicConformerFiles(language)
+        val files = filesFor(language)
         return if (files.complete) loaded(language, withHints) else null
     }
 
@@ -175,7 +181,7 @@ class SpeechRecognizerManager(private val context: Context) {
     fun provesItself(): Boolean = try {
         val hiss = java.util.Random(1).let { r -> FloatArray(16_000) { (r.nextFloat() - 0.5f) / 50 } }
         listOf("en", "hi").all { language ->
-            hasModel(language) && !usesOldFiles(language) && getRecognizer(language, withHints = false) != null && run { recognizeAudio(hiss, 16_000, language); !usesOldFiles(language) }
+            hasModel(language) && !filesFor(language).old && getRecognizer(language, withHints = false) != null && run { recognizeAudio(hiss, 16_000, language); !filesFor(language).old }
         }
     } catch (e: Exception) {
         Log.w(PERF_TAG, "speech did not prove itself: ${e.javaClass.simpleName}")
@@ -183,8 +189,6 @@ class SpeechRecognizerManager(private val context: Context) {
     } finally {
         release()
     }
-
-    private fun usesOldFiles(language: String) = language == "en" && englishFiles() === oldEnglish
 
     /** The same model, looking at several readings at once so that a name can win. Null when that does not work here. */
     private fun withNameHints(plain: OfflineModelConfig, files: ModelFiles): OfflineRecognizer? = try {
@@ -272,9 +276,5 @@ class SpeechRecognizerManager(private val context: Context) {
 
         // PERF-INSTRUMENTATION (temporary): remove with the perf-measurement pass.
         private const val PERF_TAG = "ITANTRA_PERF_STT"
-
-        // Where the IndicConformer files are unpacked to (docs/SPEECH_FILES.md).
-        const val INDIC_CONFORMER_DIR_NAME = "indicconformer"
-
     }
 }

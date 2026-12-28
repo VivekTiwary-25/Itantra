@@ -2,7 +2,7 @@
 
 ## Speech to text
 
-The app recognises nine Indian languages with AI4Bharat's IndicConformer-600M (INT8) through
+The app recognises nine Indian languages with AI4Bharat's IndicConformer-600M, its encoder in 4 bits, through
 sherpa-onnx. English uses NVIDIA's Parakeet TDT 0.6B v2 with its encoder in 4 bits (part `parakeet-en-600m`).
 
 | Languages | Decoder | Why |
@@ -10,7 +10,18 @@ sherpa-onnx. English uses NVIDIA's Parakeet TDT 0.6B v2 with its encoder in 4 bi
 | hi gu mr ml ta te or bn | RNN-T | fewer wrong words than CTC on the same 50 clips each, measured on a desktop |
 | kn | CTC | RNN-T was slightly worse there |
 
-Both decoders share one 652 MB weights file. RNN-T adds about 21 MB.
+Both decoders share one weights file of 384 MB (652 MB in INT8 until version 1.3). RNN-T adds about 21 MB.
+
+`tools/shrink_indic.py` makes the folder, block size 32, 401 MB. It works like the English one below and starts from the
+full precision, but plain rounding made Telugu, Bengali and Marathi more than 1 percentage point worse. So `tools/gptq4bit.py`
+makes up for each rounding error in the numbers that follow. It listens to 100 recordings for that, 20 minutes in the nine
+languages, from the training part of FLEURS (CC BY 4.0). None of them is in a test.
+
+| File | From | SHA-256 of the result |
+|---|---|---|
+| `4bit.bin` | `encoder.onnx` of huggingface.co/ai4bharat/indic-conformer-600m-multilingual | `378550c7514ca9c30645d23178eb67a0e0e08cc2ddecf2059da9068a93a4be26` |
+| `rnnt-encoder.onnx` | the same | `922a441f0768c6e4314e767d006185d490146a4251fb5af679da21fe6bb9115f` |
+| `kn.onnx` | the same, with the last layer for Kannada | `b2dfbdd837248966a3472b899d76821807414cece4aea96b8d04dca4500cb04c` |
 
 ### The English model
 
@@ -46,11 +57,10 @@ assets/voices/<lang>/model.onnx, tokens.txt     assets/voices/vocos.onnx
 
 The recognition files are packed in the APK under `assets/speech-files/`, with `files.txt` naming every file, its
 size and its SHA-256. On the first start `speech.SpeechFiles` unpacks them into the app's private
-folder. The big weights of the English model (`4bit.bin`, listed in `in-app.txt`) are not unpacked, see below:
+folder. The big weights of both models (`4bit.bin`, listed in `in-app.txt`) are not unpacked, see below:
 
 ```
-files/indicconformer/
-  shared/encoder.weights.bin
+files/indicconformer-600m/
   rnnt-encoder.onnx  rnnt-decoder.int8.onnx  <lang>-joiner.int8.onnx
   kn.onnx
   languages/<lang>/tokens.txt
@@ -83,7 +93,7 @@ No laptop is needed for that any more.
 They are not in git. Collect them once, then name the folder when building:
 
 ```
-python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files> \
+python tools/stage_speech_files.py --out <folder> --part indicconformer-600m=<output of shrink_indic.py> \
     --part parakeet-en-600m=<output of shrink_parakeet.py> \
     --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx> \
     --in-app 4bit.bin
