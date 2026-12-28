@@ -147,7 +147,7 @@ internal fun ContactPage(
             var alsoSos by remember { mutableStateOf(true) }
             BlockDialog(contact.localName, onBlock = { asking = Ask.NOTHING; onBlock(alsoSos) }, onKeep = { asking = Ask.NOTHING }) {
                 Spacer(Modifier.height(14.dp))
-                AlsoBlockSos(alsoSos) { alsoSos = it }
+                AlsoBlockSos(alsoSos, contact.blockTagHex != null) { alsoSos = it }
             }
         }
         Ask.DELETE -> AlertDialog(

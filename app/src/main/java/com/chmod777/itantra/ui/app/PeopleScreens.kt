@@ -288,7 +288,7 @@ internal fun BlockedScreen(blocked: List<BlockedPerson>, onUnblock: (BlockedPers
                     }
                     TextButton(onClick = { onUnblock(person) }) { Text("UNBLOCK", color = Ink.gold, fontWeight = FontWeight.SemiBold) }
                 }
-                AlsoBlockSos(person.sos) { onSos(person, it) }
+                AlsoBlockSos(person.sos, person.tagHex != null) { onSos(person, it) }
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -314,10 +314,16 @@ internal fun BlockDialog(name: String, onBlock: () -> Unit, onKeep: () -> Unit, 
     dismissButton = { TextButton(onClick = onKeep) { Text("Cancel", color = Ink.text) } }
 )
 
+/** [known]: their phone has said how to recognise it. Without that no SOS can be told to be theirs. */
 @Composable
-internal fun AlsoBlockSos(on: Boolean, onChange: (Boolean) -> Unit) =
+internal fun AlsoBlockSos(on: Boolean, known: Boolean, onChange: (Boolean) -> Unit) =
     SwitchRow(
-        "Also block SOS", if (on) "You do not get their SOS. Your own SOS can still reach them." else "SOS works both ways. Messages stay blocked.",
+        "Also block SOS",
+        when {
+            !on -> "SOS works both ways. Messages stay blocked."
+            known -> "You do not get their SOS. Your own SOS can still reach them."
+            else -> "Works once their phone has said how to recognise it. Until then SOS still goes both ways."
+        },
         on, onChange = onChange
     )
 

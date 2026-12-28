@@ -63,6 +63,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         /** Not shown, heard or saved yet: it is still open whether this person is blocked. */
         var waitForTagUntilMs: Long? = null
         var blocked = false
+        /** Blocked by the user when nothing was known to recognise the person by. It holds for this SOS, whoever they turn out to be. */
+        var hidden = false
+        /** It has a row on disk, which must never say something older than what is true now. */
+        var stored = false
         var realApp = false
         /** Announced with the shared alarm only, for want of a pass. */
         var announcedUnproven = false
@@ -71,7 +75,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var chatSequence = 0L
         var expected = 0L
         val isOpen get() = phase != Phase.ENDED && phase != Phase.LOST
-        val visible get() = waitForTagUntilMs == null && !blocked
+        val visible get() = waitForTagUntilMs == null && !blocked && !hidden
         val onTheWay get() = phase == Phase.ACCEPTED_WAITING || (phase == Phase.ACTIVE && !arrived)
     }
 
@@ -96,7 +100,9 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             entries[sos.sosIdHex] = Entry(sos.sosIdHex, sos.publicKey, s.now - age, sos.startedWallMs).also { e ->
                 e.personKey = sos.personKey
                 e.words = sos.words
-                e.phase = Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
+                e.stored = true
+                e.hidden = sos.phase == HIDDEN
+                e.phase = if (e.hidden) (if (sos.endedWallMs == null) Phase.DECLINED else Phase.ENDED) else Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
                 e.arrived = sos.arrived
                 e.secret = sos.resumeSecret
                 e.endedWallMs = sos.endedWallMs
@@ -109,6 +115,11 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.chat += sos.lines
                 e.chatSequence = sos.lines.filter { it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
                 e.expected = sos.lines.filter { !it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
+                // Older versions kept them as someone who is being helped, and their phone was then told so again.
+                if (e.blocked && (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING)) {
+                    stopHelping(e, Phase.DECLINED)
+                    save(e)
+                }
             }
         }
         publish()
@@ -179,7 +190,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     fun hide(hex: String) {
         val e = entries[hex] ?: return
         if (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING) leave(hex)
-        e.blocked = true
+        if (e.personKey == null) e.hidden = true else e.blocked = true
+        save(e)
         publish()
     }
 
@@ -405,7 +417,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
 
     /** With a full list, the oldest one that nobody here touched and whose phone has gone silent is shown as lost. It comes back when heard again. */
     private fun makeRoom(): Boolean {
-        val open = entries.values.filter { it.isOpen && !it.blocked }
+        val open = entries.values.filter { it.isOpen && !it.blocked && !it.hidden }
         if (open.size < s.plan.sosListMaxOpen) return true
         val linked = s.radio.sessions().map { it.peerSessionKey }.toSet()
         val silent = open.filter { it.phase == Phase.OFFERED && it.sessionKey !in linked && s.now - it.lastHeardMs >= s.plan.sosSilentMs }.minByOrNull { it.lastHeardMs }
@@ -416,7 +428,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     /** The user may see and hear it now, unless they blocked this person. */
     private fun announce(e: Entry) {
         e.waitForTagUntilMs = null
-        if (!e.blocked) ask(e)
+        if (e.visible) ask(e)
         save(e)
     }
 
@@ -511,7 +523,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
 
     private fun publish() {
         // Someone still asking for help is never dropped to make room, and no chat is ever dropped.
-        entries.values.filter { it.blocked && it.chat.isEmpty() }.dropLast(MAX_BLOCKED).forEach { entries.remove(it.hex) }
+        entries.values.filter { it.blocked && it.chat.isEmpty() }.dropLast(MAX_BLOCKED).forEach {
+            entries.remove(it.hex)
+            if (it.stored) s.store.forgetWithoutChat(it.hex)
+        }
         val excess = entries.size - s.plan.sosListKeep
         if (excess > 0) entries.values.filter { !it.isOpen && it.chat.isEmpty() }.take(excess).forEach {
             entries.remove(it.hex)
@@ -537,14 +552,15 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     private fun chatFrame(e: Entry, line: SosChatLine) = SosChatFrame(e.id, line.sequence, line.language, line.text)
 
     private fun save(e: Entry) {
-        // Nothing of a blocked person is kept, except a chat from before.
-        if (e.waitForTagUntilMs != null || e.blocked && e.chat.isEmpty()) return
+        // Nothing new of a blocked person is kept. What was there before the block goes on being true.
+        if (e.waitForTagUntilMs != null || e.blocked && !e.stored) return
+        e.stored = true
         s.store.save(saved(e))
     }
 
     private fun saved(e: Entry) = SavedSos(
             sosIdHex = e.hex, mine = false, publicKey = e.publicKey, signingSeed = null, cancelSignature = null, personKey = e.personKey,
-            words = e.words, startedWallMs = e.startedWallMs, endedWallMs = e.endedWallMs, phase = e.phase.name, arrived = e.arrived,
+            words = e.words, startedWallMs = e.startedWallMs, endedWallMs = e.endedWallMs, phase = if (e.hidden) HIDDEN else e.phase.name, arrived = e.arrived,
             verified = e.trust == SosTrustState.NEARBY_DEVICE_VERIFIED, resumeSecret = e.secret, lines = e.chat,
     )
 
@@ -553,5 +569,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         const val SURELY_SENT_MS = 10_000L
         const val MAX_QUESTIONS = 20
         const val MAX_BLOCKED = 50
+        /** Instead of a phase, on disk. */
+        const val HIDDEN = "HIDDEN"
     }
 }

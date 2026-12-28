@@ -394,6 +394,114 @@ class PeopleManagerTest {
         assertEquals(emptyList<Any>(), asha.list)
     }
 
+    /** Asha blocks only the messages of Pest, helps Pest, and changes her mind while they are out of reach. */
+    private fun TestScope.blockedWhileHelping(w: SosWorld): Pair<SosWorld.Phone, SosWorld.Phone> {
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.blocks.block(BlockedPerson("x", "Pest", tagOf(pest, asha), null, wasContact = false, 0, sos = false))
+        pest.sos.startSos(null, "en")
+        w.run(3)
+        asha.sos.accept(asha.list.single().sosIdHex)
+        w.run(3)
+        assertTrue(pest.mine!!.someoneIsComing)
+        asha.walkAway(pest)
+        w.run(2)
+        asha.blocks.setBlocksSos("x", true)
+        asha.sos.onBlocksChanged()
+        return asha to pest
+    }
+
+    @Test
+    fun `after a restart nobody is told that a helper is coming who left because of a block`() = world { w ->
+        val (asha, pest) = blockedWhileHelping(w)
+        asha.restart()
+        assertFalse(asha.sos.helpingSomeone)
+        asha.comeBack(pest)
+        w.run(60)
+        assertFalse(pest.mine!!.someoneIsComing)
+        pest.sos.sendChat(pest.mine!!.sosIdHex, "still there?", "en")
+        w.run(2)
+        assertEquals("nothing of them is heard", 0, asha.count<SosEvent.ChatLine>())
+        assertEquals(emptyList<Any>(), asha.list)
+    }
+
+    @Test
+    fun `an SOS that ended while its person was blocked is not open again after a restart`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.blocks.block(BlockedPerson("x", "Pest", tagOf(pest, asha), null, wasContact = false, 0, sos = false))
+        pest.sos.startSos(null, "en")
+        w.run(3)
+        assertEquals(1, asha.list.size)
+        asha.blocks.setBlocksSos("x", true)
+        asha.sos.onBlocksChanged()
+        w.run(1)
+        pest.sos.cancelSos()
+        w.run(3)
+        asha.walkAway(pest)
+        asha.restart()
+        asha.blocks.setBlocksSos("x", false)
+        asha.sos.onBlocksChanged()
+        w.run(2)
+        assertEquals(emptyList<Any>(), asha.list.filter { it.isOpen })
+    }
+
+    @Test
+    fun `an SOS that was hidden without a tag stays hidden when the tag comes, and after a restart`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.losesFrames = true
+        pest.sos.startSos(null, "en")
+        w.run(6)
+        val sos = asha.list.single()
+        assertNull("its phone has said nothing to recognise it by", sos.personKey)
+        asha.sos.hideBlocked(sos.sosIdHex)
+        val heard = asha.count<SosEvent.Asked>()
+        asha.walkAway(pest)
+        asha.losesFrames = false
+        w.run(2)
+        asha.comeBack(pest)
+        w.run(20)
+        assertEquals(emptyList<Any>(), asha.list)
+        asha.restart()
+        w.run(20)
+        assertEquals(emptyList<Any>(), asha.list)
+        assertEquals("no sound", heard, asha.count<SosEvent.Asked>())
+    }
+
+    @Test
+    fun `whoever is blocked twice is one blocked person, and one tap undoes it`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.people.onScanned(pest.show())
+        w.run(1)
+        val contact = asha.contacts.all().single()
+        val tag = contact.blockTagHex!!
+        asha.people.blockContact(contact.nodeId.toHex(), alsoSos = false)
+        assertFalse(asha.blocks.blocksSos(tag))
+        // Their SOS appears, and it is blocked there.
+        asha.people.blockPhone(tag)
+        assertTrue(asha.blocks.blocksSos(tag))
+        val blocked = asha.blocks.blocked().single()
+        assertEquals("Pest", blocked.label)
+        asha.people.unblock(blocked.id)
+        assertFalse(asha.blocks.blocksSos(tag))
+        assertEquals("Pest", asha.contacts.all().single().localName)
+    }
+
+    @Test
+    fun `a contact whose phone was blocked as a stranger's is one blocked person too`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.people.onScanned(pest.show())
+        w.run(1)
+        val contact = asha.contacts.all().single()
+        val tag = contact.blockTagHex!!
+        asha.blocks.block(BlockedPerson(tag, "Someone who sent an SOS", tag, null, wasContact = false, 0))
+        asha.people.blockContact(contact.nodeId.toHex())
+        assertEquals("Pest", asha.blocks.blocked().single().label)
+    }
+
     @Test
     fun `the blocked person is not told and their SOS goes on to others`() = world { w ->
         val pest = w.phone("Pest")

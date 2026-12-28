@@ -357,7 +357,7 @@ class PeopleManager(
         // Nobody is told that they are blocked or were refused. A former contact has always been answered at once, and still is.
         blockOn(person)?.let {
             // Blocked before the tag of their phone was known. From now on the block also holds for an SOS and after a reinstall.
-            if (it.tagHex == null && tagHex != null) blocks.block(BlockedPerson(it.id, it.label, tagHex, it.contact, it.wasContact, it.sinceWallMs, it.sos))
+            if (it.tagHex == null && tagHex != null) blockOnce(BlockedPerson(it.id, it.label, tagHex, it.contact, it.wasContact, it.sinceWallMs, it.sos || blocks.blocksSos(tagHex)))
             return if (it.wasContact) sayYes(handle) else Unit
         }
         if (tagHex != null && blocks.isBlocked(tagHex)) return
@@ -471,7 +471,7 @@ class PeopleManager(
 
     fun blockContact(nodeIdHex: String, alsoSos: Boolean = true) = locked {
         val contact = contacts.byNodeId(bytes(nodeIdHex)) ?: return@locked
-        blocks.block(BlockedPerson(nodeIdHex, contact.localName, contact.blockTagHex, contact, wasContact = true, clock.wallMs(), alsoSos))
+        blockOnce(BlockedPerson(nodeIdHex, contact.localName, contact.blockTagHex, contact, wasContact = true, clock.wallMs(), alsoSos))
         removeBlocked(contact)
     }
 
@@ -486,9 +486,18 @@ class PeopleManager(
     /** Whoever sent an SOS. All that is known of them is [tagHex], unless they are a contact. */
     fun blockPhone(tagHex: String) = locked {
         val contact = contacts.all().firstOrNull { it.blockTagHex == tagHex }
-        blocks.block(BlockedPerson(contact?.nodeId?.toHex() ?: tagHex, contact?.localName ?: "Someone who sent an SOS", tagHex, contact, wasContact = contact != null, clock.wallMs()))
+        val known = blocks.blocked().firstOrNull { it.tagHex == tagHex }
+        // Until now only their messages were blocked. They keep their name, and one tap undoes it all.
+        if (known != null && contact == null) blocks.setBlocksSos(known.id, true)
+        else blockOnce(BlockedPerson(contact?.nodeId?.toHex() ?: tagHex, contact?.localName ?: "Someone who sent an SOS", tagHex, contact, wasContact = contact != null, clock.wallMs()))
         contact?.let(::removeBlocked)
         waiting.values.removeAll { it.tagHex == tagHex }
+    }
+
+    /** One phone is one blocked person, however often and wherever it was blocked. */
+    private fun blockOnce(person: BlockedPerson) {
+        if (person.tagHex != null) blocks.blocked().filter { it.tagHex == person.tagHex && it.id != person.id }.forEach { blocks.unblock(it.id) }
+        blocks.block(person)
     }
 
     fun unblock(id: String) = locked {

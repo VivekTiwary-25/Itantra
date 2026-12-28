@@ -113,7 +113,7 @@ object AlertCenter {
         recallSosSounds(sos.incomingOffers.value)
         main.launch { sos.events.collect(::onSosEvent) }
         main.launch { NetworkingRuntime.people.requests.map { it.size }.distinctUntilChanged().collect(::showRequests) }
-        main.launch { sos.incomingOffers.collect(::showSosCard) }
+        main.launch { sos.incomingOffers.collect { dropHelpingCards(it); showSosCard(it) } }
         main.launch { NetworkingRuntime.dtn.events.filterIsInstance<DtnEvent.MessageDelivered>().collect(::onMessage) }
         main.launch { LiveSession.state.collect(::onLive) }
         // Asking more people, and noticing that a helper is gone, are timers too.
@@ -231,8 +231,19 @@ object AlertCenter {
     }
     val sosMuted: Boolean get() = desk.sosRules.isMuted(SystemClock.elapsedRealtime())
 
+    /** People being helped whose words stand on a card. */
+    private val helpingCards = HashSet<String>()
+
+    /** Blocked or gone from the list: their words do not stay on a card. */
+    private fun dropHelpingCards(all: List<IncomingSos>) {
+        val gone = helpingCards.filter { id -> all.none { it.sosIdHex == id } }
+        gone.forEach { notifications().cancel(it, CHAT_ID) }
+        helpingCards -= gone.toSet()
+    }
+
     private fun chatCard(sosIdHex: String, title: String, text: String, mine: Boolean) {
         if (onScreen == OnScreen.SosChat(sosIdHex)) return
+        if (!mine) helpingCards += sosIdHex
         notifications().notify(
             sosIdHex, CHAT_ID,
             card(SOS_CHANNEL, open(if (mine) OPEN_OWN_SOS else OPEN_HELPING + sosIdHex)).setContentTitle(title).setContentText(text).setAutoCancel(true).build(),
