@@ -92,6 +92,38 @@ class LongRangeTest {
     // ---------------------------------------------------- a phone on which the change itself breaks the connection
 
     @Test
+    fun `switched off and on again it asks again, also after it had given up`() {
+        val link = link()
+        link.agreed(true)
+        assertEquals(config.longRangeAsks, link.steps(120).count { it == Step.ASK_LONG })
+        assertTrue(link.gaveUp)
+        link.agreed(false)
+        link.steps(5)
+        link.agreed(true)
+        assertEquals(Step.ASK_LONG, link.steps(1).single())
+        link.onPhy(sendsCoded = true, hearsCoded = true)
+        assertEquals(LinkPhy.LONG, link.inUse)
+    }
+
+    @Test
+    fun `its own way back to normal, reported late, is not taken for the other phone's wish`() {
+        val link = link()
+        link.agreed(true)
+        link.steps(1)
+        link.onPhy(sendsCoded = true, hearsCoded = true)
+        link.agreed(false)
+        assertEquals(listOf(Step.ASK_NORMAL), link.steps(1))
+        link.agreed(true)
+        link.onPhy(sendsCoded = false, hearsCoded = false)
+        assertFalse(link.gaveUp)
+        assertEquals(Step.ASK_LONG, link.steps(1).single())
+        // But the next time it is the other phone.
+        link.onPhy(sendsCoded = true, hearsCoded = true)
+        link.onPhy(sendsCoded = false, hearsCoded = false)
+        assertTrue(link.gaveUp)
+    }
+
+    @Test
     fun `a phone whose connections break while changing is left normal for a while`() {
         val trouble = LongRangeTrouble(config)
         trouble.onEnded("a", End.BY_THE_CHANGE, now)

@@ -39,16 +39,22 @@ class LongRangeLink(private val config: PlanConfig, private val caller: Boolean)
         if (both == wanted) return
         wanted = both
         askedAtMs = null
-        if (!both) normalAsks = 0
+        // Somebody used the switch, so what was tried before says nothing any more.
+        if (both) { asks = 0; gaveUp = false } else normalAsks = 0
     }
 
     @Synchronized
     fun onPhy(sendsCoded: Boolean, hearsCoded: Boolean) {
         val before = inUse
         inUse = if (sendsCoded && hearsCoded) LinkPhy.LONG else LinkPhy.NORMAL
-        if (inUse == LinkPhy.LONG) askedAtMs = null
+        if (inUse == LinkPhy.LONG) {
+            askedAtMs = null
+            return
+        }
+        val askedHere = normalAsks > 0
+        normalAsks = 0
         // Nobody here asked for that, so the other phone did. Its user may have switched it off.
-        else if (before == LinkPhy.LONG && wanted) gaveUp = true
+        if (before == LinkPhy.LONG && wanted && !askedHere) gaveUp = true
     }
 
     /**

@@ -11,6 +11,7 @@ import com.chmod777.itantra.rules.ConnectPauses
 import com.chmod777.itantra.rules.LinkRoom
 import com.chmod777.itantra.rules.LinkSlot
 import com.chmod777.itantra.rules.LinkSlots
+import com.chmod777.itantra.rules.LinkPhy
 import com.chmod777.itantra.rules.LongRangeSupport
 import com.chmod777.itantra.rules.LongRangeTrouble
 import com.chmod777.itantra.rules.Pace
@@ -184,7 +185,8 @@ class BleLinkManager(
         if (can) {
             longScanTriedMs = null
             startLongSignal()
-            links.filter { (id, link) -> id !in kept && id !in sosLinks && link.longRangeAgreed == false }.keys.forEach { drop(it, "long range was switched on") }
+            // Also those that had it once: the other phone does not hear of this switch in any other way.
+            links.filter { (id, link) -> id !in kept && id !in sosLinks && link.longRangeAgreed != null && link.phy != LinkPhy.LONG }.keys.forEach { drop(it, "long range was switched on") }
         } else {
             longAdvertiser.stop()
             longScanner.stop()
