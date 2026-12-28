@@ -10,6 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -152,13 +155,14 @@ class ScreensInstrumentedTest {
         try {
             screen.setContent { ItantraTheme { ExperimentalScreen(emptyList(), onBack = {}) } }
             screen.waitForIdle()
+            // In the order of the page: long range, high power, name hints.
+            val switches = screen.onAllNodes(isToggleable()).assertCountEquals(3)
             // With Bluetooth off no phone can tell.
             if (longRangeSupport(InstrumentationRegistry.getInstrumentation().targetContext) == LongRangeSupport.NO) {
                 screen.onNodeWithText("This phone cannot do it.").assertIsDisplayed()
-                screen.onNodeWithText("Long range").performClick()
-                assertEquals(false, Experiments.longRange.on.value)
+                switches[0].assertIsNotEnabled()
             }
-            screen.onNodeWithText("Name hints").performClick()
+            switches[2].assertIsEnabled().performClick()
             screen.waitForIdle()
             assertEquals(!before, Experiments.nameHints.on.value)
         } finally {
