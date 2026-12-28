@@ -2,7 +2,15 @@
 
 What changed for the people who use iTantra, in a few plain lines per version. The newest version is on top.
 
-## 1.3 (not released yet)
+## 1.4 (not released yet)
+
+**New**
+- English speech is understood by a bigger model, shrunk to fit. It gets fewer words wrong and more Indian names right, but needs more time for a sentence.
+
+**Fixed**
+- Speech files that a newer version no longer needs are deleted.
+
+## 1.3 (28 December 2026)
 
 **New**
 - A page "Experimental" with three switches. "Long range" and "High power" are off, "Name hints" is on.

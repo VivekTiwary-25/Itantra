@@ -43,7 +43,7 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     /** What one language needs: a vocabulary, the weights it shares with others, and the parts of one of the two decoders. */
-    private class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean) {
+    private class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean, val pieces: File? = null) {
         val all get() = parts + tokens + listOfNotNull(weights)
         val complete get() = all.all { it.isFile }
     }
@@ -61,10 +61,20 @@ class SpeechRecognizerManager(private val context: Context) {
         return ModelFiles(tokens, weights, parts, transducer = true).takeIf { it.complete || !ctc.complete } ?: ctc
     }
 
-    /** Parakeet, 110 million parameters. On a real phone, with everyday sentences in Indian accents, it made a third of the mistakes of Whisper tiny.en, in a third of the time. */
-    private val englishFiles = File(context.filesDir, "parakeet-en").let { dir ->
+    /** Parakeet, 600 million parameters, its encoder in 4 bits. It gets more Indian names right than the one with 110 million. */
+    private val newEnglish = File(context.filesDir, "parakeet-en-600m").let { dir ->
+        ModelFiles(
+            File(dir, "tokens.txt"), File(dir, "4bit.bin"), listOf("encoder.onnx", "decoder.int8.onnx", "joiner.int8.onnx").map { File(dir, it) },
+            transducer = true, pieces = File(dir, "bpe.vocab"),
+        )
+    }
+
+    /** The one of version 1.3, 110 million parameters. After an update it goes on working until the new one is there. */
+    private val oldEnglish = File(context.filesDir, "parakeet-en").let { dir ->
         ModelFiles(File(dir, "tokens.txt"), null, listOf("encoder", "decoder", "joiner").map { File(dir, "$it.int8.onnx") }, transducer = true)
     }
+
+    private fun englishFiles() = if (!newEnglish.complete && oldEnglish.complete) oldEnglish else newEnglish
 
     /**
      * True when the files for [language] are on the phone. An IndicConformer language is false until
@@ -72,11 +82,13 @@ class SpeechRecognizerManager(private val context: Context) {
      */
     fun hasModel(language: String): Boolean = when (modelKeyFor(language)) {
         "" -> false
-        "en" -> englishFiles.complete
+        "en" -> englishFiles().complete
         else -> indicConformerFiles(language).complete
     }
 
-    private fun getRecognizer(language: String, withHints: Boolean): OfflineRecognizer? {
+    private fun getRecognizer(language: String, withHints: Boolean): OfflineRecognizer? = synchronized(LOADING) { loaded(language, withHints) }
+
+    private fun loaded(language: String, withHints: Boolean): OfflineRecognizer? {
         val modelKey = modelKeyFor(language) + if (withHints) HINTS else ""
         if (modelKey.isEmpty()) {
             Log.e(PERF_TAG, "no speech model for language=$language")
@@ -95,8 +107,8 @@ class SpeechRecognizerManager(private val context: Context) {
         hintsLoaded = false
 
         // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
+        val files = if (language == "en") englishFiles() else indicConformerFiles(language)
         val modelConfig = run {
-            val files = if (language == "en") englishFiles else indicConformerFiles(language)
             val missing = files.all.filterNot { it.isFile }
             if (missing.isNotEmpty()) {
                 Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
@@ -119,7 +131,7 @@ class SpeechRecognizerManager(private val context: Context) {
 
         // PERF-INSTRUMENTATION (temporary): model construction cost, first load vs reuse.
         val loadStartMs = SystemClock.elapsedRealtime()
-        if (withHints) recognizer = withNameHints(modelConfig)
+        if (withHints) recognizer = withNameHints(modelConfig, files)
         hintsLoaded = recognizer != null
         if (withHints) onHints(hintsLoaded, SystemClock.elapsedRealtime() - loadStartMs)
         recognizer = recognizer ?: OfflineRecognizer(
@@ -135,12 +147,15 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     /** The same model, looking at several readings at once so that a name can win. Null when that does not work here. */
-    private fun withNameHints(plain: OfflineModelConfig): OfflineRecognizer? = try {
-        val pieces = File(context.filesDir, "name-hints/pieces.txt")
-        val wanted = NameHints.pieces(englishFiles.tokens.readLines())
-        if (!pieces.isFile || pieces.readText() != wanted) {
-            pieces.parentFile?.mkdirs()
-            pieces.writeText(wanted)
+    private fun withNameHints(plain: OfflineModelConfig, files: ModelFiles): OfflineRecognizer? = try {
+        // The engine ends the whole app when this file is missing, so look first.
+        files.pieces?.let { if (!it.isFile) throw java.io.FileNotFoundException(it.name) }
+        val pieces = files.pieces ?: File(context.filesDir, "name-hints/pieces.txt").also { made ->
+            val wanted = NameHints.pieces(files.tokens.readLines())
+            if (!made.isFile || made.readText() != wanted) {
+                made.parentFile?.mkdirs()
+                made.writeText(wanted)
+            }
         }
         hintsProven = false
         hintGuard.begin()
@@ -173,34 +188,30 @@ class SpeechRecognizerManager(private val context: Context) {
         val contacts = if (language == "en" && hintGuard.mayTry()) runCatching { names() }.getOrNull() else null
         val currentRecognizer = getRecognizer(language, withHints = contacts != null) ?: return ""
         val loadMs = SystemClock.elapsedRealtime() - getStartMs
-        val stream = if (contacts != null && hintsLoaded) {
-            runCatching { currentRecognizer.createStream(NameHints.line(contacts)) }.getOrElse { currentRecognizer.createStream() }
-        } else {
-            currentRecognizer.createStream()
+        val hints = if (contacts != null && hintsLoaded) NameHints.line(contacts) else null
+        val decodeStartMs = SystemClock.elapsedRealtime()
+        val text = LongSound.pieces(samples, sampleRate).map { piece ->
+            hear(currentRecognizer, if (piece.count() == samples.size) samples else samples.copyOfRange(piece.first, piece.last + 1), sampleRate, hints)
+        }.filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+        if (hintsLoaded && !hintsProven) {
+            hintsProven = true
+            hintGuard.worked()
         }
+        val decodeMs = SystemClock.elapsedRealtime() - decodeStartMs
+        Log.d(
+            PERF_TAG,
+            "decode lang=$language audioMs=$audioMs loadMs=$loadMs decodeMs=$decodeMs " +
+                "rtf=${if (audioMs > 0) decodeMs.toDouble() / audioMs else -1.0} textLen=${text.length}"
+        )
+        return text
+    }
 
+    private fun hear(recognizer: OfflineRecognizer, samples: FloatArray, sampleRate: Int, hints: String?): String {
+        val stream = hints?.let { runCatching { recognizer.createStream(it) }.getOrNull() } ?: recognizer.createStream()
         try {
-            val decodeStartMs = SystemClock.elapsedRealtime()
-            stream.acceptWaveform(
-                samples,
-                sampleRate = sampleRate
-            )
-
-            currentRecognizer.decode(stream)
-
-            val text = currentRecognizer.getResult(stream).text
-            if (hintsLoaded && !hintsProven) {
-                hintsProven = true
-                hintGuard.worked()
-            }
-            val decodeMs = SystemClock.elapsedRealtime() - decodeStartMs
-            Log.d(
-                PERF_TAG,
-                "decode lang=$language audioMs=$audioMs loadMs=$loadMs decodeMs=$decodeMs " +
-                    "rtf=${if (audioMs > 0) decodeMs.toDouble() / audioMs else -1.0} textLen=${text.length}"
-            )
-            return text
-
+            stream.acceptWaveform(samples, sampleRate = sampleRate)
+            recognizer.decode(stream)
+            return recognizer.getResult(stream).text
         } finally {
             stream.release()
         }
@@ -214,6 +225,9 @@ class SpeechRecognizerManager(private val context: Context) {
 
     companion object {
         private const val HINTS = "+names"
+
+        /** Held while a model is loaded. Old files are deleted only outside of that. */
+        internal val LOADING = Any()
 
         // PERF-INSTRUMENTATION (temporary): remove with the perf-measurement pass.
         private const val PERF_TAG = "ITANTRA_PERF_STT"

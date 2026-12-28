@@ -80,7 +80,9 @@ class NameHintsInstrumentedTest {
         val right = plain.recognize(sounds[3], rate, "en")
         plain.release()
         folder.deleteRecursively()
-        folder.writeText("a file where the folder should be")
+        val pieces = File(context.filesDir, "parakeet-en-600m/bpe.vocab")
+        val away = File(context.filesDir, "bpe.away")
+        assertTrue(pieces.renameTo(away))
         try {
             var loaded: Boolean? = null
             val engine = SpeechEngine(context)
@@ -89,7 +91,8 @@ class NameHintsInstrumentedTest {
             assertEquals(false, loaded)
             engine.release()
         } finally {
-            folder.delete()
+            away.renameTo(pieces)
+            folder.deleteRecursively()
         }
     }
 }

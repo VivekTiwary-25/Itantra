@@ -13,12 +13,16 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * [open] reads one packed file, or returns null when this build does not contain it. Every file is
  * checked against the list, so a copy that was cut short by a crash or a full phone is noticed and
- * done again, and nothing that is already right is copied twice.
+ * done again, and nothing that is already right is copied twice. What a newer version no longer needs is
+ * deleted once everything new is there. A model that is replaced gets a new folder, so that old and new
+ * parts are never mixed while an update is copying.
  */
 class SpeechFiles(
     private val target: File,
     private val open: (path: String) -> InputStream?,
     private val freeBytes: () -> Long,
+    /** Runs the deleting while no model is being loaded: the engine ends the app when a file goes missing under it. */
+    private val whileNoneLoads: (() -> Unit) -> Unit = { it() },
 ) {
     sealed interface State {
         data object Waiting : State
@@ -69,7 +73,26 @@ class SpeechFiles(
             known += line(e)
             record.writeText(known.joinToString("\n"))
         }
+        forgetOld(entries, known, record)
         return State.Ready
+    }
+
+    /** Deletes what an older version of the app unpacked and this one no longer needs. Only what is in our own record. */
+    private fun forgetOld(entries: List<Entry>, known: Set<String>, record: File) {
+        val current = entries.map(::line)
+        val old = known - current.toSet()
+        if (old.isEmpty()) return
+        val needed = entries.map { it.path }.toSet()
+        whileNoneLoads {
+            for (e in old.mapNotNull { runCatching { parse(it).single() }.getOrNull() }) {
+                if (e.path in needed) continue
+                var file = File(target, e.path)
+                file.delete()
+                // A folder is only deleted when nothing is left in it.
+                while (true) { file = file.parentFile ?: break; if (file == target || !file.delete()) break }
+            }
+        }
+        record.writeText(current.joinToString("\n"))
     }
 
     private fun isRight(e: Entry, known: MutableSet<String>): Boolean {

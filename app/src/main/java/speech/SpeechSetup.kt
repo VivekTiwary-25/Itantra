@@ -25,7 +25,7 @@ object SpeechSetup {
                 } catch (_: FileNotFoundException) {
                     null
                 }
-            }, { app.filesDir.usableSpace })
+            }, { app.filesDir.usableSpace }, { delete -> synchronized(SpeechRecognizerManager.LOADING, delete) })
         }
         if (running || files.state.value.let { it == SpeechFiles.State.Ready || it == SpeechFiles.State.NotIncluded }) return
         running = true

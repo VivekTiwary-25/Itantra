@@ -3,7 +3,7 @@
 ## Speech to text
 
 The app recognises nine Indian languages with AI4Bharat's IndicConformer-600M (INT8) through
-sherpa-onnx. English uses Parakeet TDT 110M (part `parakeet-en`).
+sherpa-onnx. English uses NVIDIA's Parakeet TDT 0.6B v2 with its encoder in 4 bits (part `parakeet-en-600m`).
 
 | Languages | Decoder | Why |
 |---|---|---|
@@ -11,6 +11,21 @@ sherpa-onnx. English uses Parakeet TDT 110M (part `parakeet-en`).
 | kn | CTC | RNN-T was slightly worse there |
 
 Both decoders share one 652 MB weights file. RNN-T adds about 21 MB.
+
+### The English model
+
+`tools/shrink_parakeet.py` makes it, block size 128, 343 MB. It writes the 48 convolutions of width 1 as matrix products,
+cuts the position table to 80 seconds of sound, and stores every matrix in 4 bits. `speech.LongSound` cuts longer
+recordings into pieces: beyond the table the engine hears nothing.
+
+| File | From huggingface.co/csukuangfj/... | SHA-256 |
+|---|---|---|
+| `encoder.onnx` | `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2` | `f414d4eb694941aa1e02d667cea247c1bf9e51ebf0955714e84013f860a44174` |
+| `encoder.weights` | the same | `4dab7362d4874d85965045b1e41b2d61dd2cc0fb25671a7f6b3dc47bf120cc41` |
+| `decoder.int8.onnx` | the same with `-int8` | `4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41` |
+| `joiner.int8.onnx` | the same with `-int8` | `77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428` |
+| `tokens.txt` | the same with `-int8` | `ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d` |
+| `bpe.vocab` | the same with `-int8`, for the name hints | `23286427234a08393da0a6511bbccaf8edab3dc77378279d8b129137a235dbbb` |
 
 ## Voices
 
@@ -43,6 +58,7 @@ files/indicconformer/
 
 - Home shows the percentage. Typing and SOS work meanwhile.
 - A copy that is cut off is done again. An update copies only files that changed.
+- A model that is replaced gets a new folder. The old one works until the new one is complete, and is then deleted.
 - Files that an older version got through adb are checked and kept if they are the same.
 - The phone needs room for the APK and for the unpacked files.
 
@@ -55,6 +71,7 @@ They are not in git. Collect them once, then name the folder when building:
 
 ```
 python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files> \
+    --part parakeet-en-600m=<output of shrink_parakeet.py> \
     --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx>
 gradlew.bat assembleDebug -PspeechFiles=<folder>
 ```
@@ -73,4 +90,4 @@ runs, but shows "Speech recognition for this language isn't installed on this ph
 
 ## Licence
 
-IndicConformer-600M: MIT, AI4Bharat. Voices: CC BY 4.0, Sulabh Katiyar. All credits are in `app/src/main/assets/licences`.
+IndicConformer-600M: MIT, AI4Bharat. Parakeet TDT 0.6B v2: CC BY 4.0, NVIDIA. Voices: CC BY 4.0, Sulabh Katiyar. All credits are in `app/src/main/assets/licences`.

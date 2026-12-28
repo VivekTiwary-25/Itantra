@@ -123,4 +123,36 @@ class SpeechFilesTest {
         assertEquals(SpeechFiles.State.Failed, files().install())
         assertFalse(File(folder.root, "x.bin").exists())
     }
+
+    @Test
+    fun `what a newer version no longer needs is deleted, but only when everything new is there`() {
+        pack("old/model.bin" to big, "same.txt" to small)
+        files().install()
+        pack("new/model.bin" to big.copyOf().also { it[3] = 9 }, "same.txt" to small)
+        breakAfter = 20
+        assertEquals(SpeechFiles.State.Failed, files().install())
+        assertTrue("the old model still works meanwhile", onPhone("old/model.bin").exists())
+        breakAfter = Int.MAX_VALUE
+        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertFalse(onPhone("old/model.bin").exists())
+        assertFalse("nor its empty folder", onPhone("old").exists())
+        assertTrue(onPhone("same.txt").exists())
+        assertTrue(onPhone("new/model.bin").exists())
+        opened.clear()
+        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertEquals(listOf(SpeechFiles.LIST), opened)
+    }
+
+    @Test
+    fun `files of others in the same folder are never touched`() {
+        pack("old/model.bin" to big)
+        files().install()
+        onPhone("contacts.db").writeBytes(small)
+        onPhone("old/notes.txt").writeBytes(small)
+        pack("new/model.bin" to small)
+        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertFalse(onPhone("old/model.bin").exists())
+        assertTrue(onPhone("contacts.db").exists())
+        assertTrue(onPhone("old/notes.txt").exists())
+    }
 }

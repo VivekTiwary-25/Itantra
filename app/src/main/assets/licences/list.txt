@@ -1,6 +1,6 @@
 # name | what for | copyright line | licence file
 IndicConformer-600M | Speech to text in nine Indian languages | Copyright (c) AI4Bharat | mit
-Parakeet TDT 110M | Speech to text in English | By NVIDIA (huggingface.co/nvidia). Changed: converted to ONNX, weights stored in 8 bits, by the sherpa-onnx authors | cc-by-4.0
+Parakeet TDT 0.6B v2 | Speech to text in English | By NVIDIA (huggingface.co/nvidia/parakeet-tdt-0.6b-v2). Changed: converted to ONNX by the sherpa-onnx authors; for iTantra, the encoder stored in 4 bits and made for recordings up to 80 seconds | cc-by-4.0
 Silero VAD | Notices when somebody speaks | Copyright (c) 2020-present Silero Team | mit
 sherpa-onnx | Runs the speech models | Copyright (c) the k2-fsa / sherpa-onnx authors | apache-2.0
 ONNX Runtime | Runs the speech models | Copyright (c) Microsoft Corporation | mit
