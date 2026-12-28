@@ -15,6 +15,14 @@ class SpeechEngine(context: Context) {
     private val recognizerManager = SpeechRecognizerManager(context)
     internal val ttsHelper = TtsHelper(context)
 
+    /** Names to expect in English speech, asked for at every recording. Null: none. They stay on the phone and out of every log. */
+    fun expectNames(names: () -> List<String>?, onLoaded: (ok: Boolean, tookMs: Long) -> Unit) {
+        recognizerManager.names = names
+        recognizerManager.onHints = onLoaded
+    }
+
+    fun forgetNameTrouble() = recognizerManager.forgetHintTrouble()
+
     fun transcribe(wavFilePath: String, languageCode: String): String {
         val (samples, sampleRate) = readWavAsFloatArray(wavFilePath)
         return recognize(samples, sampleRate, languageCode)

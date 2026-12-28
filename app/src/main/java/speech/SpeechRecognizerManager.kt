@@ -3,6 +3,7 @@ package speech
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.chmod777.itantra.speechtext.NameHints
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -21,6 +22,17 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private var currentModelKey = ""
     private var recognizer: OfflineRecognizer? = null
+
+    /** The names in the user's contacts, asked anew for every recording. Null: hints are switched off. */
+    @Volatile var names: () -> List<String>? = { null }
+    /** Tells how hints went when the model was loaded with them: whether they work, and how long loading took. Never a name. */
+    @Volatile var onHints: (ok: Boolean, tookMs: Long) -> Unit = { _, _ -> }
+    private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString() }.getOrDefault(""))
+    private var hintsLoaded = false
+    private var hintsProven = false
+
+    /** The switch was used. Whatever went wrong before is tried again. */
+    fun forgetHintTrouble() = hintGuard.forget()
 
     // IndicConformer wrappers are per language (each one is a thin graph over the shared encoder
     // weights), so switching language means a new recognizer; the same language reuses it.
@@ -64,8 +76,8 @@ class SpeechRecognizerManager(private val context: Context) {
         else -> indicConformerFiles(language).complete
     }
 
-    private fun getRecognizer(language: String): OfflineRecognizer? {
-        val modelKey = modelKeyFor(language)
+    private fun getRecognizer(language: String, withHints: Boolean): OfflineRecognizer? {
+        val modelKey = modelKeyFor(language) + if (withHints) HINTS else ""
         if (modelKey.isEmpty()) {
             Log.e(PERF_TAG, "no speech model for language=$language")
             return null
@@ -80,10 +92,11 @@ class SpeechRecognizerManager(private val context: Context) {
         recognizer?.release()
         recognizer = null
         currentModelKey = ""
+        hintsLoaded = false
 
         // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
         val modelConfig = run {
-            val files = if (modelKey == "en") englishFiles else indicConformerFiles(language)
+            val files = if (language == "en") englishFiles else indicConformerFiles(language)
             val missing = files.all.filterNot { it.isFile }
             if (missing.isNotEmpty()) {
                 Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
@@ -106,15 +119,43 @@ class SpeechRecognizerManager(private val context: Context) {
 
         // PERF-INSTRUMENTATION (temporary): model construction cost, first load vs reuse.
         val loadStartMs = SystemClock.elapsedRealtime()
-        recognizer = OfflineRecognizer(
+        if (withHints) recognizer = withNameHints(modelConfig)
+        hintsLoaded = recognizer != null
+        if (withHints) onHints(hintsLoaded, SystemClock.elapsedRealtime() - loadStartMs)
+        recognizer = recognizer ?: OfflineRecognizer(
             assetManager = null,
             config = OfflineRecognizerConfig(modelConfig = modelConfig)
         )
         Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")
 
-        currentModelKey = modelKey
+        // Without its hints it is the ordinary one, and need not be loaded again as that.
+        currentModelKey = if (hintsLoaded) modelKey else modelKey.removeSuffix(HINTS)
 
         return recognizer!!
+    }
+
+    /** The same model, looking at several readings at once so that a name can win. Null when that does not work here. */
+    private fun withNameHints(plain: OfflineModelConfig): OfflineRecognizer? = try {
+        val pieces = File(context.filesDir, "name-hints/pieces.txt")
+        val wanted = NameHints.pieces(englishFiles.tokens.readLines())
+        if (!pieces.isFile || pieces.readText() != wanted) {
+            pieces.parentFile?.mkdirs()
+            pieces.writeText(wanted)
+        }
+        hintsProven = false
+        hintGuard.begin()
+        OfflineRecognizer(
+            assetManager = null,
+            config = OfflineRecognizerConfig(
+                modelConfig = plain.copy(modelingUnit = "bpe", bpeVocab = pieces.absolutePath),
+                decodingMethod = "modified_beam_search",
+                hotwordsScore = NameHints.SCORE,
+            )
+        )
+    } catch (e: Exception) {
+        Log.w(PERF_TAG, "name hints do not work here: ${e.javaClass.simpleName}")
+        hintGuard.failed()
+        null
     }
 
     fun recognizeAudio(
@@ -129,9 +170,14 @@ class SpeechRecognizerManager(private val context: Context) {
         val getStartMs = SystemClock.elapsedRealtime()
         // No model (unsupported language or IndicConformer files not pushed): empty text, the
         // editor still opens and the user can type.
-        val currentRecognizer = getRecognizer(language) ?: return ""
+        val contacts = if (language == "en" && hintGuard.mayTry()) runCatching { names() }.getOrNull() else null
+        val currentRecognizer = getRecognizer(language, withHints = contacts != null) ?: return ""
         val loadMs = SystemClock.elapsedRealtime() - getStartMs
-        val stream = currentRecognizer.createStream()
+        val stream = if (contacts != null && hintsLoaded) {
+            runCatching { currentRecognizer.createStream(NameHints.line(contacts)) }.getOrElse { currentRecognizer.createStream() }
+        } else {
+            currentRecognizer.createStream()
+        }
 
         try {
             val decodeStartMs = SystemClock.elapsedRealtime()
@@ -143,6 +189,10 @@ class SpeechRecognizerManager(private val context: Context) {
             currentRecognizer.decode(stream)
 
             val text = currentRecognizer.getResult(stream).text
+            if (hintsLoaded && !hintsProven) {
+                hintsProven = true
+                hintGuard.worked()
+            }
             val decodeMs = SystemClock.elapsedRealtime() - decodeStartMs
             Log.d(
                 PERF_TAG,
@@ -163,6 +213,8 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     companion object {
+        private const val HINTS = "+names"
+
         // PERF-INSTRUMENTATION (temporary): remove with the perf-measurement pass.
         private const val PERF_TAG = "ITANTRA_PERF_STT"
 

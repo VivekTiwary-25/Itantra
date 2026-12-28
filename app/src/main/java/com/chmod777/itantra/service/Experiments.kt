@@ -29,7 +29,10 @@ object Experiments {
     /** The signal by which this phone is found, sent with more power. */
     val highPower = Experiment("high_power", normally = false)
 
-    val all: List<Experiment> = listOf(longRange, highPower)
+    /** The English model is told the names of contacts and cities. */
+    val nameHints = Experiment("name_hints", normally = true)
+
+    val all: List<Experiment> = listOf(longRange, highPower, nameHints)
 
     private var prefs: android.content.SharedPreferences? = null
 

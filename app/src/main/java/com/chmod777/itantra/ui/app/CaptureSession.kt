@@ -12,6 +12,7 @@ import com.chmod777.itantra.PcmRecorder
 import com.chmod777.itantra.WAV_HEADER_SIZE
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.service.AlertCenter
+import com.chmod777.itantra.service.Experiments
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.voice.PhoneMicrophone
 import android.media.MediaRecorder
@@ -19,6 +20,7 @@ import com.chmod777.itantra.voice.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import speech.SpeechEngine
 import speech.SpeechFiles
@@ -68,7 +70,12 @@ internal object CaptureSession {
         val file = File(app.filesDir, "recording.wav")
         fileOrNull = file
         recorderOrNull = PcmRecorder(file) { PhoneMicrophone(MediaRecorder.AudioSource.MIC) }
-        speechOrNull = SpeechEngine(app)
+        speechOrNull = SpeechEngine(app).also { engine ->
+            engine.expectNames({ if (Experiments.nameHints.on.value) NetworkingRuntime.database.all().map { it.localName } else null }) { ok, tookMs ->
+                NetworkingRuntime.metrics.record("name_hints", mapOf("ok" to ok, "took_ms" to tookMs))
+            }
+            scope.launch { Experiments.nameHints.on.drop(1).collect { engine.forgetNameTrouble() } }
+        }
     }
 
     internal fun missingModel() = when (SpeechSetup.state.value) {

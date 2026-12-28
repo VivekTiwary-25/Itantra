@@ -38,8 +38,16 @@ internal fun ExperimentalScreen(onBack: () -> Unit, modifier: Modifier = Modifie
         LongRangeSwitch()
         Spacer(Modifier.height(8.dp))
         HighPowerSwitch()
+        Spacer(Modifier.height(8.dp))
+        NameHintsSwitch()
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun NameHintsSwitch() {
+    val on by Experiments.nameHints.on.collectAsState()
+    SwitchRow("Name hints", "English speech listens for your contacts' names and Indian cities. The names stay on this phone.", on, onChange = Experiments.nameHints::set)
 }
 
 @Composable
