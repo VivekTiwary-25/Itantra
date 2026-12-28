@@ -46,7 +46,7 @@ assets/voices/<lang>/model.onnx, tokens.txt     assets/voices/vocos.onnx
 
 The recognition files are packed in the APK under `assets/speech-files/`, with `files.txt` naming every file, its
 size and its SHA-256. On the first start `speech.SpeechFiles` unpacks them into the app's private
-folder, because ONNX Runtime can read such big weights only from a real path:
+folder. The big weights of the English model (`4bit.bin`, listed in `in-app.txt`) are not unpacked, see below:
 
 ```
 files/indicconformer/
@@ -61,6 +61,19 @@ files/indicconformer/
 - A model that is replaced gets a new folder. The old one works until the new one is complete, and is then deleted.
 - Files that an older version got through adb are checked and kept if they are the same.
 - The phone needs room for the APK and for the unpacked files.
+- Files of an older version are deleted when speech was heard with the new ones (`provesItself`).
+
+### Weights that stay inside the app
+
+The app's file holds them uncompressed (`noCompress`), and the engine maps them from there. No change to sherpa-onnx is
+needed: its `provider` setting may name a settings file (`cpu:<file>`), and that sets the option
+`session.model_external_initializers_file_folder_path` of ONNX Runtime to the folder of the app's file.
+
+- The graph is unpacked. Before a model is loaded, `speech.ApkGraph` writes `base.apk` and the place of every matrix
+  into a copy of it. `WeightsInApp` asks Android for both each time: every update changes them, and signing may too.
+- `shrink_parakeet.py` writes every place with twelve digits, so that nothing in the graph moves.
+- When it fails twice, or the engine says no, this version unpacks the weights as before.
+- Nothing is read into memory as a whole.
 
 Uninstalling the app, or clearing its data, removes the unpacked files. The next start unpacks them again.
 No laptop is needed for that any more.
@@ -72,7 +85,8 @@ They are not in git. Collect them once, then name the folder when building:
 ```
 python tools/stage_speech_files.py --out <folder> --part indicconformer=<folder with the model files> \
     --part parakeet-en-600m=<output of shrink_parakeet.py> \
-    --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx>
+    --direct voices=<folder with the voices> --direct .=<folder with silero_vad.onnx> \
+    --in-app 4bit.bin
 gradlew.bat assembleDebug -PspeechFiles=<folder>
 ```
 
@@ -82,8 +96,8 @@ runs, but shows "Speech recognition for this language isn't installed on this ph
 ## Rules
 
 - `modelType = "nemo_transducer"` is required for RNN-T.
-- The weights stay in `shared/` below the graphs: ONNX Runtime refuses paths that leave the model folder.
-- Load by file path, never from APK assets (no memory spike).
+- Weights that are unpacked stay in the folder of the graph or below it: ONNX Runtime refuses paths that leave it.
+- Never load a model through the asset manager: that reads it into memory as a whole.
 - Release the old recognizer before creating the next one; two live sessions need about 1.3 GB.
 - Two threads. Four were slower on the RMX3392.
 - sherpa-onnx ends the process when a file is missing, so the code checks before it loads.

@@ -27,7 +27,9 @@ class SpeechRecognizerManager(private val context: Context) {
     @Volatile var names: () -> List<String>? = { null }
     /** Tells how hints went when the model was loaded with them: whether they work, and how long loading took. Never a name. */
     @Volatile var onHints: (ok: Boolean, tookMs: Long) -> Unit = { _, _ -> }
-    private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString() }.getOrDefault(""))
+    private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), WeightsInApp.versionOf(context))
+    private val inApp = WeightsInApp(context)
+    private var fromApp = false
     private var hintsLoaded = false
     private var hintsProven = false
 
@@ -42,10 +44,14 @@ class SpeechRecognizerManager(private val context: Context) {
         else -> ""
     }
 
-    /** What one language needs: a vocabulary, the weights it shares with others, and the parts of one of the two decoders. */
-    private class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean, val pieces: File? = null) {
-        val all get() = parts + tokens + listOfNotNull(weights)
-        val complete get() = all.all { it.isFile }
+    /**
+     * What one language needs: a vocabulary, the weights it shares with others, and the parts of one of the two decoders.
+     * Weights that are not on the phone as a file of their own may be inside the app, as [folder].
+     */
+    private inner class ModelFiles(val tokens: File, val weights: File?, val parts: List<File>, val transducer: Boolean, val pieces: File? = null, val folder: String? = null) {
+        val weightsInApp get() = folder != null && weights?.isFile == false && inApp.has(folder)
+        val missing get() = (parts + tokens + listOfNotNull(weights.takeUnless { weightsInApp })).filterNot { it.isFile }
+        val complete get() = missing.isEmpty()
     }
 
     /**
@@ -65,7 +71,7 @@ class SpeechRecognizerManager(private val context: Context) {
     private val newEnglish = File(context.filesDir, "parakeet-en-600m").let { dir ->
         ModelFiles(
             File(dir, "tokens.txt"), File(dir, "4bit.bin"), listOf("encoder.onnx", "decoder.int8.onnx", "joiner.int8.onnx").map { File(dir, it) },
-            transducer = true, pieces = File(dir, "bpe.vocab"),
+            transducer = true, pieces = File(dir, "bpe.vocab"), folder = dir.name,
         )
     }
 
@@ -109,23 +115,27 @@ class SpeechRecognizerManager(private val context: Context) {
         // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
         val files = if (language == "en") englishFiles() else indicConformerFiles(language)
         val modelConfig = run {
-            val missing = files.all.filterNot { it.isFile }
+            val missing = files.missing
             if (missing.isNotEmpty()) {
                 Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
                 return null
             }
-            val paths = files.parts.map { it.absolutePath }
+            val place = if (files.weightsInApp) inApp.place(files.folder!!, files.parts[0]) ?: return unpackInstead(language, withHints) else null
+            fromApp = place != null
+            val paths = files.parts.map { it.absolutePath }.toMutableList()
+            if (place != null) paths[0] = place.graph
+            val provider = place?.provider ?: "cpu"
             if (files.transducer) OfflineModelConfig(
                 transducer = OfflineTransducerModelConfig(encoder = paths[0], decoder = paths[1], joiner = paths[2]),
                 tokens = files.tokens.absolutePath,
                 modelType = "nemo_transducer",
                 numThreads = 2,
-                provider = "cpu"
+                provider = provider
             ) else OfflineModelConfig(
                 nemo = OfflineNemoEncDecCtcModelConfig(model = paths[0]),
                 tokens = files.tokens.absolutePath,
                 numThreads = 2,
-                provider = "cpu"
+                provider = provider
             )
         }
 
@@ -134,10 +144,14 @@ class SpeechRecognizerManager(private val context: Context) {
         if (withHints) recognizer = withNameHints(modelConfig, files)
         hintsLoaded = recognizer != null
         if (withHints) onHints(hintsLoaded, SystemClock.elapsedRealtime() - loadStartMs)
-        recognizer = recognizer ?: OfflineRecognizer(
-            assetManager = null,
-            config = OfflineRecognizerConfig(modelConfig = modelConfig)
-        )
+        recognizer = recognizer ?: try {
+            OfflineRecognizer(assetManager = null, config = OfflineRecognizerConfig(modelConfig = modelConfig))
+        } catch (e: Exception) {
+            if (!fromApp) throw e
+            // Then it was not the fault of the hints either.
+            hintGuard.forget()
+            return unpackInstead(language, withHints)
+        }
         Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")
 
         // Without its hints it is the ordinary one, and need not be loaded again as that.
@@ -145,6 +159,32 @@ class SpeechRecognizerManager(private val context: Context) {
 
         return recognizer!!
     }
+
+    /** The weights cannot be read inside the app on this phone. They are unpacked from now on; an older model may help out meanwhile. */
+    private fun unpackInstead(language: String, withHints: Boolean): OfflineRecognizer? {
+        inApp.failed()
+        SpeechSetup.start(context, again = true)
+        val files = if (language == "en") englishFiles() else indicConformerFiles(language)
+        return if (files.complete) loaded(language, withHints) else null
+    }
+
+    /**
+     * Whether speech really works with the files of this version: both models are loaded, one after the other, and hear a second of
+     * hiss. Only then may the files of an older version go.
+     */
+    fun provesItself(): Boolean = try {
+        val hiss = java.util.Random(1).let { r -> FloatArray(16_000) { (r.nextFloat() - 0.5f) / 50 } }
+        listOf("en", "hi").all { language ->
+            hasModel(language) && !usesOldFiles(language) && getRecognizer(language, withHints = false) != null && run { recognizeAudio(hiss, 16_000, language); !usesOldFiles(language) }
+        }
+    } catch (e: Exception) {
+        Log.w(PERF_TAG, "speech did not prove itself: ${e.javaClass.simpleName}")
+        false
+    } finally {
+        release()
+    }
+
+    private fun usesOldFiles(language: String) = language == "en" && englishFiles() === oldEnglish
 
     /** The same model, looking at several readings at once so that a name can win. Null when that does not work here. */
     private fun withNameHints(plain: OfflineModelConfig, files: ModelFiles): OfflineRecognizer? = try {
@@ -197,6 +237,7 @@ class SpeechRecognizerManager(private val context: Context) {
             hintsProven = true
             hintGuard.worked()
         }
+        if (fromApp) inApp.worked()
         val decodeMs = SystemClock.elapsedRealtime() - decodeStartMs
         Log.d(
             PERF_TAG,

@@ -66,7 +66,15 @@ def save(model, folder, name):
     os.makedirs(folder, exist_ok=True)
     weights = os.path.join(folder, WEIGHTS)
     if os.path.exists(weights): os.remove(weights)  # onnx would append to it
-    onnx.save(model, os.path.join(folder, name), save_as_external_data=True, all_tensors_to_one_file=True, location=WEIGHTS)
+    path = os.path.join(folder, name)
+    onnx.save(model, path, save_as_external_data=True, all_tensors_to_one_file=True, location=WEIGHTS)
+    # The app reads the weights inside its own file, and writes their place there into the graph (ApkGraph.kt). With
+    # twelve digits everywhere it can do that without moving anything.
+    m = onnx.load(path, load_external_data=False)
+    for t in [*m.graph.initializer, *(a.t for n in m.graph.node for a in n.attribute if a.HasField("t"))]:
+        for e in t.external_data:
+            if e.key == "offset": e.value = f"{int(e.value):012d}"
+    onnx.save(m, path)
 
 
 if __name__ == "__main__":

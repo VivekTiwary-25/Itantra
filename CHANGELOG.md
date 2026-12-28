@@ -6,6 +6,7 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 
 **New**
 - English speech is understood by a bigger model, shrunk to fit. It gets fewer words wrong and more Indian names right, but needs more time for a sentence.
+- The app takes less space: the big part of the English model is read inside the app and not unpacked a second time.
 
 **Fixed**
 - Speech files that a newer version no longer needs are deleted.

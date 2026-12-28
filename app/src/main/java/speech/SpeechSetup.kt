@@ -6,34 +6,45 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.FileNotFoundException
 import kotlin.concurrent.thread
 
-/** Unpacks the speech files of this build when the app starts, in the background. */
+/** Gets the speech files of this build ready when the app starts, in the background. */
 object SpeechSetup {
-    private const val PACKED = "speech-files"
+    internal const val PACKED = "speech-files"
+    private const val TAG = "ITANTRA_SPEECH_FILES"
     private lateinit var files: SpeechFiles
     @Volatile private var running = false
 
     val state: StateFlow<SpeechFiles.State> get() = files.state
 
-    /** Safe to call often. Tries again after a failure, for example when the phone was full. */
+    /**
+     * Safe to call often. Tries again after a failure, for example when the phone was full. [again]: look once more
+     * although everything was there, because the big weights are now needed as files of their own.
+     */
     @Synchronized
-    fun start(context: Context) {
+    fun start(context: Context, again: Boolean = false) {
         val app = context.applicationContext
         if (!::files.isInitialized) {
+            val inApp = WeightsInApp(app)
             files = SpeechFiles(app.filesDir, { path ->
                 try {
                     app.assets.open("$PACKED/$path")
                 } catch (_: FileNotFoundException) {
                     null
                 }
-            }, { app.filesDir.usableSpace }, { delete -> synchronized(SpeechRecognizerManager.LOADING, delete) })
+            }, { app.filesDir.usableSpace }, { delete -> synchronized(SpeechRecognizerManager.LOADING, delete) }, { !inApp.mayTry() })
         }
-        if (running || files.state.value.let { it == SpeechFiles.State.Ready || it == SpeechFiles.State.NotIncluded }) return
+        if (running || (!again && files.state.value.let { it == SpeechFiles.State.Ready || it == SpeechFiles.State.NotIncluded })) return
         running = true
         thread(name = "speech files", priority = Thread.MIN_PRIORITY + 1) {
             val started = System.nanoTime()
             val result = files.install()
             running = false
-            Log.i("ITANTRA_SPEECH_FILES", "${result.javaClass.simpleName} after ${(System.nanoTime() - started) / 1_000_000} ms")
+            Log.i(TAG, "${result.javaClass.simpleName} after ${(System.nanoTime() - started) / 1_000_000} ms")
+            // Only after an update. Until speech was heard with the new files, the old ones stay.
+            if (result == SpeechFiles.State.Ready && files.hasOld()) {
+                val proven = SpeechRecognizerManager(app).provesItself()
+                if (proven) files.forgetOld()
+                Log.i(TAG, if (proven) "old files deleted" else "old files kept")
+            }
         }
     }
 }

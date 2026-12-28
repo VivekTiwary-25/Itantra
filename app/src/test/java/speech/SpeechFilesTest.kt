@@ -28,6 +28,7 @@ class SpeechFilesTest {
         }.toByteArray()
     }
 
+    private var unpackAll = false
     private fun files() = SpeechFiles(File(folder.root, "speech"), { path ->
         opened += path
         packed[path]?.let { bytes ->
@@ -40,7 +41,13 @@ class SpeechFilesTest {
                 }
             }
         }
-    }, { free })
+    }, { free }, unpackAll = { unpackAll })
+
+    /** What stays inside the app and is read from there. */
+    private fun inApp(path: String, bytes: ByteArray) {
+        packed[path] = bytes
+        packed[SpeechFiles.IN_APP] = "${bytes.size} ${MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }} $path".toByteArray()
+    }
 
     private fun onPhone(path: String) = File(folder.root, "speech/$path")
     private val big = ByteArray(50_000) { (it * 7).toByte() }
@@ -125,15 +132,19 @@ class SpeechFilesTest {
     }
 
     @Test
-    fun `what a newer version no longer needs is deleted, but only when everything new is there`() {
+    fun `what a newer version no longer needs is deleted, but not before somebody says so`() {
         pack("old/model.bin" to big, "same.txt" to small)
         files().install()
         pack("new/model.bin" to big.copyOf().also { it[3] = 9 }, "same.txt" to small)
         breakAfter = 20
-        assertEquals(SpeechFiles.State.Failed, files().install())
+        val files = files()
+        assertEquals(SpeechFiles.State.Failed, files.install())
         assertTrue("the old model still works meanwhile", onPhone("old/model.bin").exists())
         breakAfter = Int.MAX_VALUE
-        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertEquals(SpeechFiles.State.Ready, files.install())
+        assertTrue(files.hasOld())
+        assertTrue("the new one has not been heard yet", onPhone("old/model.bin").exists())
+        files.forgetOld()
         assertFalse(onPhone("old/model.bin").exists())
         assertFalse("nor its empty folder", onPhone("old").exists())
         assertTrue(onPhone("same.txt").exists())
@@ -141,6 +152,7 @@ class SpeechFilesTest {
         opened.clear()
         assertEquals(SpeechFiles.State.Ready, files().install())
         assertEquals(listOf(SpeechFiles.LIST), opened)
+        assertFalse(files().hasOld())
     }
 
     @Test
@@ -150,9 +162,33 @@ class SpeechFilesTest {
         onPhone("contacts.db").writeBytes(small)
         onPhone("old/notes.txt").writeBytes(small)
         pack("new/model.bin" to small)
-        assertEquals(SpeechFiles.State.Ready, files().install())
+        files().apply { assertEquals(SpeechFiles.State.Ready, install()); forgetOld() }
         assertFalse(onPhone("old/model.bin").exists())
         assertTrue(onPhone("contacts.db").exists())
         assertTrue(onPhone("old/notes.txt").exists())
+    }
+
+    @Test
+    fun `big weights stay inside the app and take no second place`() {
+        pack("a/graph.onnx" to small)
+        inApp("a/weights.bin", big)
+        free = 300L * 1024 * 1024
+        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertTrue(onPhone("a/graph.onnx").exists())
+        assertFalse(onPhone("a/weights.bin").exists())
+    }
+
+    @Test
+    fun `where that does not work they are unpacked, and deleted again once a newer version reads them from the app`() {
+        pack("a/graph.onnx" to small)
+        inApp("a/weights.bin", big)
+        unpackAll = true
+        assertEquals(SpeechFiles.State.Ready, files().install())
+        assertArrayEquals(big, onPhone("a/weights.bin").readBytes())
+        assertFalse(files().hasOld())
+        unpackAll = false
+        files().apply { assertEquals(SpeechFiles.State.Ready, install()); assertTrue(hasOld()); forgetOld() }
+        assertFalse(onPhone("a/weights.bin").exists())
+        assertTrue(onPhone("a/graph.onnx").exists())
     }
 }

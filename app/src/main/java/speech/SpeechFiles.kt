@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
  * [open] reads one packed file, or returns null when this build does not contain it. Every file is
  * checked against the list, so a copy that was cut short by a crash or a full phone is noticed and
  * done again, and nothing that is already right is copied twice. What a newer version no longer needs is
- * deleted once everything new is there. A model that is replaced gets a new folder, so that old and new
- * parts are never mixed while an update is copying.
+ * deleted by [forgetOld]. A model that is replaced gets a new folder, so that old and new parts are never
+ * mixed while an update is copying.
  */
 class SpeechFiles(
     private val target: File,
@@ -23,6 +23,8 @@ class SpeechFiles(
     private val freeBytes: () -> Long,
     /** Runs the deleting while no model is being loaded: the engine ends the app when a file goes missing under it. */
     private val whileNoneLoads: (() -> Unit) -> Unit = { it() },
+    /** True where the engine cannot read the big weights inside the app, so that they are unpacked too. */
+    private val unpackAll: () -> Boolean = { false },
 ) {
     sealed interface State {
         data object Waiting : State
@@ -52,11 +54,9 @@ class SpeechFiles(
     }
 
     private fun run(): State {
-        val list = open(LIST)?.use { String(it.readBytes()) } ?: return State.NotIncluded
-        val entries = parse(list)
+        val entries = wanted() ?: return State.NotIncluded
         target.mkdirs()
-        val record = File(target, RECORD)
-        val known = if (record.isFile) record.readLines().toMutableSet() else mutableSetOf()
+        val known = known().toMutableSet()
         val total = entries.sumOf { it.size }
         var done = 0L
         val missing = entries.filter { e ->
@@ -73,18 +73,34 @@ class SpeechFiles(
             known += line(e)
             record.writeText(known.joinToString("\n"))
         }
-        forgetOld(entries, known, record)
         return State.Ready
     }
 
-    /** Deletes what an older version of the app unpacked and this one no longer needs. Only what is in our own record. */
-    private fun forgetOld(entries: List<Entry>, known: Set<String>, record: File) {
+    private val record = File(target, RECORD)
+    private fun known(): Set<String> = if (record.isFile) record.readLines().toSet() else emptySet()
+
+    /** What has to be on the phone. Null when this build has no speech files. */
+    private fun wanted(): List<Entry>? {
+        val files = open(LIST)?.use { parse(String(it.readBytes())) } ?: return null
+        return if (unpackAll()) files + (open(IN_APP)?.use { parse(String(it.readBytes())) } ?: emptyList()) else files
+    }
+
+    /** True when files of an older version are still there. */
+    @Synchronized
+    fun hasOld(): Boolean = wanted()?.let { (known() - it.map(::line).toSet()).isNotEmpty() } == true
+
+    /**
+     * Deletes what an older version of the app unpacked and this one no longer needs. Only what is in our own record.
+     * To be called when speech was heard with the new files.
+     */
+    @Synchronized
+    fun forgetOld() {
+        if (state.value != State.Ready) return
+        val entries = wanted() ?: return
         val current = entries.map(::line)
-        val old = known - current.toSet()
-        if (old.isEmpty()) return
         val needed = entries.map { it.path }.toSet()
         whileNoneLoads {
-            for (e in old.mapNotNull { runCatching { parse(it).single() }.getOrNull() }) {
+            for (e in (known() - current.toSet()).mapNotNull { runCatching { parse(it).single() }.getOrNull() }) {
                 if (e.path in needed) continue
                 var file = File(target, e.path)
                 file.delete()
@@ -139,6 +155,8 @@ class SpeechFiles(
     companion object {
         /** In the app: one line per file, "size sha256 path". */
         const val LIST = "files.txt"
+        /** The same for the big weights, which are read inside the app and not unpacked. */
+        const val IN_APP = "in-app.txt"
         const val RECORD = "speech-files.installed"
         /** Left free for the phone itself. */
         const val SPARE_BYTES = 200L * 1024 * 1024
