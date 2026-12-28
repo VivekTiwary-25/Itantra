@@ -27,11 +27,24 @@ class SosAlertRulesTest {
     }
 
     @Test
-    fun `one SOS sounds once, and the same person stays silent for an hour`() {
+    fun `one SOS sounds once, and the same person stays silent for five minutes`() {
         assertEquals(SosSound.NOTIFICATION, sos(0, "ravi", id = "a"))
         assertEquals(SosSound.SILENT, sos(100, "ravi", id = "a"))
-        assertEquals(SosSound.SILENT, sos(200, "ravi", id = "b"))
-        assertEquals(SosSound.NOTIFICATION, sos(200 + 3_600, "ravi", id = "c"))
+        assertEquals(SosSound.SILENT, sos(299, "ravi", id = "b"))
+        assertEquals(SosSound.NOTIFICATION, sos(300, "ravi", id = "c"))
+    }
+
+    @Test
+    fun `someone who asks every four minutes is heard again`() {
+        val sounded = (0..24 step 4).filter { sos(it * 60, "ravi") == SosSound.NOTIFICATION }
+        assertEquals(listOf(0, 8, 16, 24), sounded)
+    }
+
+    @Test
+    fun `an SOS that made no sound does not make the next one silent`() {
+        assertEquals(SosSound.NOTIFICATION, sos(0, "asha"))
+        assertEquals("the minute between two sounds", SosSound.SILENT, sos(30, "ravi"))
+        assertEquals(SosSound.NOTIFICATION, sos(70, "ravi"))
     }
 
     @Test

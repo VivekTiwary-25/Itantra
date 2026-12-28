@@ -65,8 +65,8 @@ data class PlanConfig(
     val sosSoundGapMs: Long = 1 * MINUTE,
     val sosSoundsPerWindow: Int = 3,
     val sosSoundWindowMs: Long = 15 * MINUTE,
-    /** Another SOS from the same person within this long updates the notification silently. */
-    val samePersonQuietMs: Long = 60 * MINUTE,
+    /** Another SOS from the same person this soon after one that made a sound updates the notification silently. Not longer: it may mean that things got worse. */
+    val samePersonQuietMs: Long = 5 * MINUTE,
     val muteAllSosMs: Long = 60 * MINUTE,
 
     // --- SOS alarm, first responder ---

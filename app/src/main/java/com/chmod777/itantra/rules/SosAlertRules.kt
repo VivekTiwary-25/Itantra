@@ -9,6 +9,7 @@ enum class SosSound { SILENT, NOTIFICATION, ALARM, SHORT_TONE }
  * Times are this phone's monotonic clock.
  */
 class SosAlertRules(private val config: PlanConfig) {
+    /** When an SOS of theirs last made a sound. */
     private val lastFromPerson = HashMap<String, Long>()
     private val knownSos = HashSet<String>()
     private val sounds = ArrayDeque<Long>()
@@ -35,15 +36,15 @@ class SosAlertRules(private val config: PlanConfig) {
     fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long, proven: Boolean = true): SosSound {
         if (receiving == SosReceiving.OFF || !knownSos.add(sosId)) return SosSound.SILENT
         if (!proven) return if (isMuted(nowMs)) SosSound.SILENT else unproven(receiving, helpingSomeone, nowMs)
-        val before = lastFromPerson.put(person, nowMs)
         if (isMuted(nowMs)) return SosSound.SILENT
-        return when (receiving) {
+        val before = lastFromPerson[person]
+        val sound = when (receiving) {
             SosReceiving.OFF -> SosSound.SILENT
-            SosReceiving.NORMAL -> {
-                if (before != null && nowMs - before < config.samePersonQuietMs) SosSound.SILENT else normal(nowMs)
-            }
+            SosReceiving.NORMAL -> if (before != null && nowMs - before < config.samePersonQuietMs) SosSound.SILENT else normal(nowMs)
             SosReceiving.FIRST_RESPONDER -> if (helpingSomeone) tone(nowMs) else responder(nowMs)
         }
+        if (sound != SosSound.SILENT) lastFromPerson[person] = nowMs
+        return sound
     }
 
     private fun unproven(receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long): SosSound {
