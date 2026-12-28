@@ -81,9 +81,9 @@ data class PlanConfig(
     val alarmRingMs: Long = 30 * SECOND,
     /** Of the phone's loudest alarm volume. */
     val alarmVolumePercent: Int = 100,
-    /** The light with the first ring: about three flashes in two seconds. Together never less than 500, see [SosLight]. */
+    /** The light with the first ring, about five flashes in four seconds. Together never less than 750, see [SosLight]. */
     val flashOnMs: Long = 250,
-    val flashOffMs: Long = 400,
+    val flashOffMs: Long = 550,
 
     // --- Message sounds ---
     val personQuietMs: Long = 60 * SECOND,

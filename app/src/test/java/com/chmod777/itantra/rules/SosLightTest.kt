@@ -25,7 +25,8 @@ class SosLightTest {
             job.cancelAndJoin()
         }
         assertTrue(on.size > 10)
-        assertTrue("$on", on.zipWithNext().all { (a, b) -> b - a >= 500 })
+        // So far apart that a screen which draws one of them half a second late still shows no third one in that second.
+        assertTrue("$on", on.zip(on.drop(2)).all { (first, third) -> third - first - 500 >= 1_000 })
         assertTrue("$on", on.all { first -> on.count { it in first until first + 1_000 } <= 2 })
     }
 
