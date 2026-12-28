@@ -76,6 +76,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         var expected = 0L
         val isOpen get() = phase != Phase.ENDED && phase != Phase.LOST
         val visible get() = waitForTagUntilMs == null && !blocked && !hidden
+        /** This phone's user left, and the other phone could not be told yet. The secret proves later who is speaking. */
+        val owesLeaving get() = phase == Phase.DECLINED && secret != null
         val onTheWay get() = phase == Phase.ACCEPTED_WAITING || (phase == Phase.ACTIVE && !arrived)
     }
 
@@ -102,7 +104,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.words = sos.words
                 e.stored = true
                 e.hidden = sos.phase == HIDDEN
-                e.phase = if (e.hidden) (if (sos.endedWallMs == null) Phase.DECLINED else Phase.ENDED) else Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
+                e.phase = if (e.hidden) (if (sos.endedWallMs == null) Phase.LOST else Phase.ENDED) else Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
                 e.arrived = sos.arrived
                 e.secret = sos.resumeSecret
                 e.endedWallMs = sos.endedWallMs
@@ -115,9 +117,9 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.chat += sos.lines
                 e.chatSequence = sos.lines.filter { it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
                 e.expected = sos.lines.filter { !it.fromMe }.maxOfOrNull { it.sequence + 1 } ?: 0
-                // Older versions kept them as someone who is being helped, and their phone was then told so again.
-                if (e.blocked && (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING)) {
-                    stopHelping(e, Phase.DECLINED)
+                // Older versions kept them as they were before the block: as helped, or as open long after the end.
+                if (e.blocked && e.isOpen && !e.owesLeaving) {
+                    if (e.phase == Phase.ACTIVE) leaving(e) else stopHelping(e, Phase.LOST)
                     save(e)
                 }
             }
@@ -155,10 +157,21 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
     /** "I can't go", or leaving after having arrived. The SOS goes on without this phone. */
     fun leave(hex: String) {
         val e = entries[hex]?.takeIf { it.phase == Phase.ACTIVE || it.phase == Phase.ACCEPTED_WAITING } ?: return
-        stopHelping(e, Phase.DECLINED)
-        s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_END, e.id))
+        leaving(e)
         save(e)
         publish()
+    }
+
+    private fun leaving(e: Entry) {
+        val secret = e.secret
+        stopHelping(e, Phase.DECLINED)
+        e.secret = secret
+        sayLeaving(e)
+    }
+
+    /** Until the other phone knows, it may go on showing a helper who is not there, and ask nobody else. */
+    private fun sayLeaving(e: Entry) {
+        if (s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_END, e.id))) e.secret = null
     }
 
     fun stillGoing(hex: String) {
@@ -254,7 +267,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val sessions = s.radio.sessions()
         val linkedKeys = sessions.map { it.peerSessionKey }.toSet()
         val linkedIds = sessions.map { it.signalIdHex }.toSet()
-        val going = entries.values.filter { (it.onTheWay || it.phase == Phase.ACTIVE) && it.sessionKey !in linkedKeys }
+        val going = entries.values.filter { (it.onTheWay || it.phase == Phase.ACTIVE || it.owesLeaving) && it.sessionKey !in linkedKeys }
         val heard = s.radio.nearby().associateBy { it.shortIdHex }
         // After a restart the other phone has a new short ID, so any phone with an open SOS may be the one.
         val maybe = if (going.all { it.shortId in heard }) emptyList() else heard.values.filter { it.sosOpen }.map { it.shortIdHex }
@@ -276,12 +289,16 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             if (e.sessionKey == handle.peerSessionKey) {
                 e.shortId = handle.signalIdHex
                 sendGoing(e)
+                if (e.owesLeaving) {
+                    sayLeaving(e)
+                    save(e)
+                }
                 val secret = e.secret
                 if (e.phase == Phase.ACCEPTED_WAITING && secret != null) s.post(e.sessionKey, SosAcceptFrame(e.id, secret))
                 else s.post(e.sessionKey, SosSyncFrame(e.id, e.expected))
                 // The answer may have been lost with the last connection.
                 if (e.personKey == null) askForTag(e, handle)
-            } else if (e.phase == Phase.ACTIVE && s.session(e.sessionKey) == null) {
+            } else if ((e.phase == Phase.ACTIVE || e.owesLeaving) && s.session(e.sessionKey) == null) {
                 e.secret?.let { s.post(handle.peerSessionKey, SosResumeFrame(e.id, SosResumeFrame.proof(true, e.id, it, handle.handshakeHash))) }
             }
         }
@@ -316,10 +333,14 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         }
         if (e != null && frame is SosResumeFrame) {
             val secret = e.secret ?: return
-            if (e.phase == Phase.ACTIVE && MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(false, e.id, secret, handle.handshakeHash))) {
+            if ((e.phase == Phase.ACTIVE || e.owesLeaving) && MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(false, e.id, secret, handle.handshakeHash))) {
                 e.sessionKey = key
                 e.shortId = handle.signalIdHex
                 sendGoing(e)
+                if (e.owesLeaving) {
+                    sayLeaving(e)
+                    save(e)
+                }
             }
             return
         }
