@@ -20,6 +20,9 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 - An SOS that needs help again no longer stays silent on some phones.
 - A quick answer to a connection check counts, so it is not asked twice.
 - The full test log says whether a sound came from headphones or the loudspeaker.
+- After a restart, someone you were helping and then blocked no longer sees you as coming, and their ended SOS does not come back.
+- Someone blocked in two places is one entry, and one tap undoes it.
+- An SOS you hid stays hidden when its phone connects again.
 
 **Still open**
 - How far long range and high power really reach is not measured yet. That needs real phones.
