@@ -3,7 +3,9 @@ package com.chmod777.itantra.people
 import com.chmod777.itantra.crypto.Domains
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.identity.LocalIdentity
 import com.chmod777.itantra.identity.TrustMethod
+import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.protocol.AppPassFrame
 import com.chmod777.itantra.protocol.FrameType
 import com.chmod777.itantra.protocol.PersonBlockTagFrame
@@ -487,6 +489,72 @@ class PeopleManagerTest {
         asha.people.unblock(blocked.id)
         assertFalse(asha.blocks.blocksSos(tag))
         assertEquals("Pest", asha.contacts.all().single().localName)
+    }
+
+    private fun leavesAfterArriving(block: Boolean) = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.blocks.block(BlockedPerson("x", "Pest", tagOf(pest, asha), null, wasContact = false, 0, sos = false))
+        pest.sos.startSos(null, "en")
+        w.run(3)
+        val id = asha.list.single().sosIdHex
+        asha.sos.accept(id)
+        w.run(3)
+        pest.sos.markHelperHere()
+        w.run(2)
+        asha.walkAway(pest)
+        w.run(2)
+        if (block) {
+            asha.blocks.setBlocksSos("x", true)
+            asha.sos.onBlocksChanged()
+        } else asha.sos.cannotGo(id)
+        asha.restart()
+        val ravi = w.phone("Ravi")
+        asha.comeBack(pest)
+        w.run(120)
+        assertNull("nobody is there any more", pest.mine!!.helper)
+        assertEquals("and others are asked again", 1, ravi.list.count { it.isOpen })
+    }
+
+    @Test
+    fun `a helper who had arrived, left out of reach and restarted is not shown as there for ever`() = leavesAfterArriving(block = false)
+
+    @Test
+    fun `nor one who left because of a block`() = leavesAfterArriving(block = true)
+
+    @Test
+    fun `two contacts on one phone both come back when the block is undone`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.people.onScanned(pest.show())
+        w.run(1)
+        val first = asha.contacts.all().single()
+        val second = TrustedContact.fromVerifiedCapsule(LocalIdentity.generate("Pest 2").capsule(), "Pest 2", 5, TrustMethod.NEARBY, first.blockTagHex, realApp = false)
+        asha.contacts.upsert(second)
+        asha.people.blockContact(first.nodeId.toHex(), alsoSos = false)
+        asha.people.blockContact(second.nodeId.toHex(), alsoSos = true)
+        assertTrue(asha.blocks.blocked().all { it.sos })
+        asha.people.unblock(second.nodeId.toHex())
+        assertEquals("one phone, one block", emptyList<BlockedPerson>(), asha.blocks.blocked())
+        assertEquals(setOf("Pest", "Pest 2"), asha.contacts.all().map { it.localName }.toSet())
+    }
+
+    @Test
+    fun `an open SOS goes as soon as the phone of a blocked contact says how to recognise it`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        asha.people.onScanned(pest.show())
+        w.run(1)
+        val c = asha.contacts.all().single()
+        asha.blocks.block(BlockedPerson(c.nodeId.toHex(), "Pest", null, c, wasContact = true, 0))
+        asha.contacts.remove(c.nodeId)
+        pest.sos.startSos(null, "en")
+        w.run(3)
+        assertEquals("nothing tells yet that it is theirs", 1, asha.list.size)
+        pest.people.ask(asha.shortId)
+        w.run(3)
+        assertNotNull(asha.blocks.blocked().single().tagHex)
+        assertEquals(emptyList<Any>(), asha.list)
     }
 
     @Test

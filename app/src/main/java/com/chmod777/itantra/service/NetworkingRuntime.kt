@@ -315,6 +315,7 @@ object NetworkingRuntime {
             ContextCompat.RECEIVER_EXPORTED, // Sent by the Bluetooth app, which is not "the system" on every phone.
         )
         scope.launch { people.wants.collect { applyNeeds() } }
+        scope.launch { people.blocksChanged.collect { sos.onBlocksChanged() } }
         // Startup sweep re-bases bundle ages onto the current boot before anything routes (audit #8).
         sweepJob = scope.launch {
             while (isActive) {

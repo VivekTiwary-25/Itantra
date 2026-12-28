@@ -197,7 +197,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         db.rawQuery("SELECT 1 FROM blocks WHERE tag=? AND sos=1 LIMIT 1", arrayOf(tagHex)).use { it.moveToFirst() }
 
     override fun setBlocksSos(id: String, on: Boolean) {
-        db.update("blocks", ContentValues().apply { put("sos", on) }, "id=?", arrayOf(id))
+        db.update("blocks", ContentValues().apply { put("sos", on) }, "id=? OR tag=(SELECT tag FROM blocks WHERE id=?)", arrayOf(id, id))
     }
 
     override fun block(person: BlockedPerson) {

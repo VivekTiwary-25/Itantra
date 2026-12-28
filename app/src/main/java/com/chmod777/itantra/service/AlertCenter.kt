@@ -111,6 +111,9 @@ object AlertCenter {
         createChannels()
         val sos = NetworkingRuntime.sos
         recallSosSounds(sos.incomingOffers.value)
+        // Cards from before the app was restarted.
+        runCatching { app.getSystemService(android.app.NotificationManager::class.java).activeNotifications.filter { it.id == CHAT_ID }.mapNotNullTo(helpingCards) { it.tag } }
+        sos.outgoing.value?.let { helpingCards -= it.sosIdHex }
         main.launch { sos.events.collect(::onSosEvent) }
         main.launch { NetworkingRuntime.people.requests.map { it.size }.distinctUntilChanged().collect(::showRequests) }
         main.launch { sos.incomingOffers.collect { dropHelpingCards(it); showSosCard(it) } }

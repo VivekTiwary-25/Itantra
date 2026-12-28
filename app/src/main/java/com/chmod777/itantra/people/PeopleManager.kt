@@ -31,7 +31,9 @@ import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.transport.SlidingWindowLimiter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -101,6 +103,8 @@ class PeopleManager(
     private val passCheck: PassCheck = PassCheck(emptyList()),
     private val plan: PlanConfig = PlanConfig.DEFAULT,
 ) : SessionFeature {
+    /** Something about a block became known by itself, without the user. */
+    val blocksChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val frameTypes = setOf(
         FrameType.APP_PASS, FrameType.PERSON_BLOCK_KEY_ASK, FrameType.PERSON_BLOCK_KEY, FrameType.PERSON_CODE_ASK,
         FrameType.PERSON_CODE_SHOWN, FrameType.PERSON_CODE_REFUSED, FrameType.PERSON_CODE_DONE, FrameType.PERSON_CARD, FrameType.PERSON_NEARBY,
@@ -357,7 +361,7 @@ class PeopleManager(
         // Nobody is told that they are blocked or were refused. A former contact has always been answered at once, and still is.
         blockOn(person)?.let {
             // Blocked before the tag of their phone was known. From now on the block also holds for an SOS and after a reinstall.
-            if (it.tagHex == null && tagHex != null) blockOnce(BlockedPerson(it.id, it.label, tagHex, it.contact, it.wasContact, it.sinceWallMs, it.sos || blocks.blocksSos(tagHex)))
+            if (it.tagHex == null && tagHex != null) blockOnce(BlockedPerson(it.id, it.label, tagHex, it.contact, it.wasContact, it.sinceWallMs, it.sos || blocks.blocksSos(tagHex))).also { blocksChanged.tryEmit(Unit) }
             return if (it.wasContact) sayYes(handle) else Unit
         }
         if (tagHex != null && blocks.isBlocked(tagHex)) return
@@ -494,16 +498,19 @@ class PeopleManager(
         waiting.values.removeAll { it.tagHex == tagHex }
     }
 
-    /** One phone is one blocked person, however often and wherever it was blocked. */
+    /** One phone is blocked once, wherever that was done. Only contacts keep an entry each, because an entry is what brings them back. */
     private fun blockOnce(person: BlockedPerson) {
-        if (person.tagHex != null) blocks.blocked().filter { it.tagHex == person.tagHex && it.id != person.id }.forEach { blocks.unblock(it.id) }
+        if (person.tagHex != null) blocks.blocked().filter { it.tagHex == person.tagHex && it.id != person.id && !it.wasContact }.forEach { blocks.unblock(it.id) }
         blocks.block(person)
+        blocks.setBlocksSos(person.id, person.sos)
     }
 
     fun unblock(id: String) = locked {
-        val person = blocks.blocked().firstOrNull { it.id == id } ?: return@locked
-        blocks.unblock(id)
-        person.contact?.takeIf { person.wasContact }?.let { contacts.upsert(it) }
+        val chosen = blocks.blocked().firstOrNull { it.id == id } ?: return@locked
+        blocks.blocked().filter { it.id == id || chosen.tagHex != null && it.tagHex == chosen.tagHex }.forEach { person ->
+            blocks.unblock(person.id)
+            person.contact?.takeIf { person.wasContact }?.let { contacts.upsert(it) }
+        }
     }
 
     // ------------------------------------------------------------------ connections

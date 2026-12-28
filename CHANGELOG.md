@@ -23,6 +23,7 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 - After a restart, someone you were helping and then blocked no longer sees you as coming, and their ended SOS does not come back.
 - Someone blocked in two places is one entry, and one tap undoes it.
 - An SOS you hid stays hidden when its phone connects again.
+- A helper who had arrived and then left while out of reach is no longer shown as being there after their phone restarts.
 
 **Still open**
 - How far long range and high power really reach is not measured yet. That needs real phones.

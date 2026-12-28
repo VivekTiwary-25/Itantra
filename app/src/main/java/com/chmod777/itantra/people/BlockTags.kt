@@ -53,6 +53,7 @@ interface BlockStore {
     fun isBlocked(tagHex: String): Boolean
     /** Blocked for SOS too. */
     fun blocksSos(tagHex: String): Boolean
+    /** For the phone, so for every entry with the same tag. */
     fun setBlocksSos(id: String, on: Boolean)
     fun block(person: BlockedPerson)
     fun unblock(id: String)
@@ -63,7 +64,9 @@ interface BlockStore {
         @Synchronized override fun isBlocked(tagHex: String) = people.values.any { it.tagHex == tagHex }
         @Synchronized override fun blocksSos(tagHex: String) = people.values.any { it.tagHex == tagHex && it.sos }
         @Synchronized override fun setBlocksSos(id: String, on: Boolean) {
-            people[id] = people[id]?.run { BlockedPerson(id, label, tagHex, contact, wasContact, sinceWallMs, on) } ?: return
+            val tag = (people[id] ?: return).tagHex
+            people.values.filter { it.id == id || tag != null && it.tagHex == tag }
+                .forEach { people[it.id] = it.run { BlockedPerson(this.id, label, tagHex, contact, wasContact, sinceWallMs, on) } }
         }
         @Synchronized override fun block(person: BlockedPerson) { people[person.id] = person }
         @Synchronized override fun unblock(id: String) { people.remove(id) }

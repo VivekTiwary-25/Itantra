@@ -153,6 +153,7 @@ class SosWorld(
             }
             sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store, plan, forSos).also { it.receiving = receiving }
             scope.launch { sos.events.collect { events += it } }
+            scope.launch { people.blocksChanged.collect { sos.onBlocksChanged() } }
         }
 
         private fun newShortId(start: Int) = Primitives.sha256("id-$name-$start".toByteArray()).copyOf(8).toHex()

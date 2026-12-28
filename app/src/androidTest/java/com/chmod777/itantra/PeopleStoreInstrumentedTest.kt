@@ -94,6 +94,19 @@ class PeopleStoreInstrumentedTest {
         }
     }
 
+    @Test
+    fun theSosSwitchIsForThePhoneAndSoForEveryEntryOfIt() {
+        open().use { db ->
+            db.block(BlockedPerson("1", "Asha", "aa", person("Asha"), wasContact = true, 10))
+            db.block(BlockedPerson("2", "Asha again", "aa", person("Asha again"), wasContact = true, 20))
+            db.block(BlockedPerson("3", "No tag", null, person("No tag"), wasContact = true, 30))
+            db.block(BlockedPerson("4", "No tag either", null, person("No tag either"), wasContact = true, 40))
+            db.setBlocksSos("1", false)
+            db.setBlocksSos("3", false)
+            assertEquals(mapOf("1" to false, "2" to false, "3" to false, "4" to true), db.blocked().associate { it.id to it.sos })
+        }
+    }
+
     /** Version 1.2: its blocks had no switch, and blocked SOS too. */
     @Test
     fun peopleWhoWereBlockedBeforeStayBlockedForSos() {
