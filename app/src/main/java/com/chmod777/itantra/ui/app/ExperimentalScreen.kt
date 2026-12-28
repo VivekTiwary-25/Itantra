@@ -14,19 +14,30 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chmod777.itantra.identity.TrustedContact
+import com.chmod777.itantra.rules.LinkPhy
 import com.chmod777.itantra.rules.LongRangeSupport
+import com.chmod777.itantra.service.ConnectedPhone
 import com.chmod777.itantra.service.Experiments
 import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.transport.ble.longRangeSupport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Things that are being tried out. Each has a switch of its own. */
 @Composable
-internal fun ExperimentalScreen(onBack: () -> Unit, modifier: Modifier = Modifier) = Column(
+internal fun ExperimentalScreen(contacts: List<TrustedContact>, onBack: () -> Unit, modifier: Modifier = Modifier) = Column(
     modifier.fillMaxSize().background(Ink.night).statusBarsPadding().navigationBarsPadding()
 ) {
     TopBar(title = "Experimental", onBack = onBack)
@@ -40,6 +51,8 @@ internal fun ExperimentalScreen(onBack: () -> Unit, modifier: Modifier = Modifie
         HighPowerSwitch()
         Spacer(Modifier.height(8.dp))
         NameHintsSwitch()
+        Spacer(Modifier.height(22.dp))
+        ConnectedPhones(contacts)
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -73,4 +86,37 @@ private fun LongRangeSwitch() {
         enabled = support == LongRangeSupport.YES || on && support == LongRangeSupport.NOT_KNOWN,
         onChange = Experiments.longRange::set,
     )
+}
+
+@Composable
+private fun ConnectedPhones(contacts: List<TrustedContact>) {
+    val phones by produceState(emptyList<ConnectedPhone>()) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { NetworkingRuntime.session.value?.connectedPhones().orEmpty() }
+            delay(1_000)
+        }
+    }
+    SectionLabel("Connected phones")
+    if (phones.isEmpty()) Text("None right now.", color = Ink.muted, fontSize = 14.sp)
+    phones.forEach { phone ->
+        Column(Modifier.padding(bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.surface).padding(horizontal = 16.dp, vertical = 14.dp)) {
+            val name = contacts.firstOrNull { it.nodeId.toHex() == phone.nodeIdHex }?.localName
+            Text(name ?: "A phone nearby", color = Ink.text, fontSize = 16.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(if (phone.facts.phy == LinkPhy.LONG) "Long range" else "Normal", color = Ink.gold, fontSize = 14.sp)
+            Text(signalLine(phone), color = Ink.muted, fontSize = 13.sp)
+            Text(
+                phone.facts.messages?.let { "Messages: ${it.sent} sent, ${it.arrived} arrived, ${it.waiting} waiting" } ?: "Send it a message to see whose phone this is.",
+                color = Ink.muted, fontSize = 13.sp,
+            )
+        }
+    }
+    Text("Messages are counted since you last changed a switch here.", color = Ink.quiet, fontSize = 13.sp)
+}
+
+/** Nearer to 0 is stronger. */
+private fun signalLine(phone: ConnectedPhone): String {
+    val dbm = phone.facts.signalDbm ?: return "Signal: not heard yet"
+    val ago = (phone.heardAgoMs ?: 0) / 1_000
+    return "Signal: $dbm dBm" + if (ago >= 5) ", heard $ago seconds ago" else ""
 }

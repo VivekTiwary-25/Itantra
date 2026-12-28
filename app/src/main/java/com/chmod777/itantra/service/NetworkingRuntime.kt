@@ -16,12 +16,14 @@ import com.chmod777.itantra.crypto.NoiseStaticKey
 import com.chmod777.itantra.crypto.Primitives
 import com.chmod777.itantra.crypto.toHex
 import com.chmod777.itantra.dtn.BundleOrigin
+import com.chmod777.itantra.dtn.DeliveryState
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.dtn.DtnEvent
 import com.chmod777.itantra.dtn.DtnNode
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
 import com.chmod777.itantra.identity.KeyManager
 import com.chmod777.itantra.identity.LocalIdentity
+import com.chmod777.itantra.identity.TrustedContact
 import com.chmod777.itantra.live.LivePartner
 import com.chmod777.itantra.metrics.BenchmarkRunner
 import com.chmod777.itantra.metrics.JsonlMetricsRecorder
@@ -33,14 +35,19 @@ import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.rules.Carry
 import com.chmod777.itantra.rules.CarryRules
 import com.chmod777.itantra.rules.LongRangeSupport
+import com.chmod777.itantra.rules.MessageCount
 import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.PartnerSearch
 import com.chmod777.itantra.rules.RadioAction
+import com.chmod777.itantra.rules.RangeFacts
+import com.chmod777.itantra.rules.RangeLog
+import com.chmod777.itantra.rules.SentMessage
 import com.chmod777.itantra.rules.RadioPlan
 import com.chmod777.itantra.rules.RadioStatus
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.session.NetworkingCore
 import com.chmod777.itantra.session.PeerCapabilities
+import com.chmod777.itantra.session.signalIdHex
 import com.chmod777.itantra.sos.SosManager
 import com.chmod777.itantra.sos.SosPeople
 import com.chmod777.itantra.sos.SosRadio
@@ -49,6 +56,7 @@ import com.chmod777.itantra.transport.ble.BleLinkManager
 import com.chmod777.itantra.transport.ble.longRangeSupport
 import com.chmod777.itantra.transport.rfcomm.RfcommLinkConnector
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +81,9 @@ class AndroidDtnClock(private val context: Context) : DtnClock {
     override fun monotonicNs() = SystemClock.elapsedRealtimeNanos()
 }
 
+/** A connected phone, for the page "Experimental". [nodeIdHex] is null until a message went straight from one to the other. */
+class ConnectedPhone(val linkId: String, val nodeIdHex: String?, val heardAgoMs: Long?, val facts: RangeFacts)
+
 /**
  * One stretch of Bluetooth being on: links and the hop-secure core on top of them. Thrown away when
  * Bluetooth goes off. Messages, contacts and SOS belong to [NetworkingRuntime] and carry on.
@@ -82,7 +93,7 @@ class RadioSession(
     parentScope: CoroutineScope,
     val config: ProtocolConfig,
     clock: DtnClock,
-    metrics: JsonlMetricsRecorder,
+    private val metrics: JsonlMetricsRecorder,
     private val dtn: DtnNode,
     private val sos: SosManager,
     private val people: PeopleManager,
@@ -126,8 +137,10 @@ class RadioSession(
         scope.launch {
             dtn.events.collect {
                 when (it) {
-                    is DtnEvent.MessageDelivered -> it.directPeer?.let { key -> people.onHeardFrom(it.from, key) }
-                    is DtnEvent.LiveSignalled -> it.directPeer?.let { key -> people.onHeardFrom(it.from, key) }
+                    is DtnEvent.MessageDelivered -> it.directPeer?.let { key -> heardFrom(it.from, key) }
+                    is DtnEvent.LiveSignalled -> it.directPeer?.let { key -> heardFrom(it.from, key) }
+                    is DtnEvent.HandedOver -> owners[it.sessionKey] = it.recipientNodeIdHex
+                    is DtnEvent.OutgoingStateChanged, DtnEvent.StoreChanged -> sentMessages = null
                     else -> Unit
                 }
             }
@@ -138,10 +151,54 @@ class RadioSession(
                 val carry = NetworkingRuntime.checkCarry()
                 // With a low battery only this phone's own messages are worth the extra listening.
                 ble.busy = NetworkingRuntime.appOpen || dtn.storedBundles().any { carry == Carry.YES || it.origin == BundleOrigin.LOCAL }
+                runCatching { noteRange() }
                 delay(BUSY_CHECK_MS)
             }
         }
         scope.launch { sos.incomingOffers.map { sos.helpingSomeone }.distinctUntilChanged().collect { tellNearbyPhones() } }
+    }
+
+    private fun heardFrom(contact: TrustedContact, sessionKey: String) {
+        owners[sessionKey] = contact.nodeId.toHex()
+        people.onHeardFrom(contact, sessionKey)
+    }
+
+    /** By connection: whose phone it is. Only for showing. */
+    private val owners = ConcurrentHashMap<String, String>()
+    /** Read again only after something changed. */
+    @Volatile private var sentMessages: Map<String, List<SentMessage>>? = null
+    private val rangeLog = RangeLog()
+
+    fun connectedPhones(): List<ConnectedPhone> {
+        val sent = sentMessages ?: dtn.outgoingMessages().groupBy({ it.recipientNodeId.toHex() }) {
+            SentMessage(
+                it.createdWallMs,
+                when (it.state) {
+                    DeliveryState.DELIVERED -> SentMessage.State.ARRIVED
+                    DeliveryState.QUEUED, DeliveryState.RELAYED -> SentMessage.State.WAITING
+                    DeliveryState.EXPIRED, DeliveryState.UNKNOWN -> SentMessage.State.GIVEN_UP
+                },
+            )
+        }.also { sentMessages = it }
+        return core.sessionHandles().map { handle ->
+            val owner = owners[handle.peerSessionKey]
+            val heard = ble.heard(handle.signalIdHex)
+            val counts = owner?.let { MessageCount.of(sent[it].orEmpty(), Experiments.countingSinceWallMs) }
+            ConnectedPhone(handle.linkId, owner, heard?.lastSeenAgoMs, RangeFacts(handle.phy, heard?.rssi, counts))
+        }
+    }
+
+    private fun noteRange() {
+        val phones = connectedPhones()
+        rangeLog.keepOnly(phones.map { it.linkId }.toSet())
+        phones.filter { rangeLog.isNews(it.linkId, it.facts, SystemClock.elapsedRealtime()) }.forEach { phone ->
+            val counts = phone.facts.messages
+            metrics.record(
+                "link_state",
+                mapOf("link" to phone.linkId, "phy" to phone.facts.phy.name, "rssi" to phone.facts.signalDbm, "heard_ago_ms" to phone.heardAgoMs) +
+                    if (counts == null) emptyMap() else mapOf("sent" to counts.sent, "arrived" to counts.arrived, "waiting" to counts.waiting),
+            )
+        }
     }
 
     /** After a change of the user's own choice, or of their own SOS. */
@@ -240,6 +297,7 @@ object NetworkingRuntime {
         Thread.setDefaultUncaughtExceptionHandler(CrashNote(Thread.getDefaultUncaughtExceptionHandler()))
         Thread({ runCatching { JsonlMetricsRecorder.deleteOlderThan(benchDirectory, clock.wallMs() - PlanConfig().eventFilesKeptMs) } }, "itantra-old-events").start()
         metrics.record("runtime_init", mapOf("sdk" to Build.VERSION.SDK_INT, "key_protection" to keyManager.wrappingKeySecurity))
+        Experiments.noteAll()
         pass = PhonePass(app)
         val tags = BlockTags(phoneId(), keyManager.blockKeySeed())
         people = PeopleManager(

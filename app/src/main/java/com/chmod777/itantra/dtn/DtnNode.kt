@@ -33,6 +33,8 @@ sealed interface DtnEvent {
     data class MessageDelivered(val message: DeliveredMessage, val from: TrustedContact, val liveIdHex: String? = null, val directPeer: String? = null, val ageMs: Long = 0) : DtnEvent
     /** Joining, leaving, or "still here". [directPeer] is the connection it came over, when it came from the writer's own phone. */
     data class LiveSignalled(val from: TrustedContact, val liveIdHex: String, val signal: LiveSignal, val directPeer: String?, val phoneHex: String? = null) : DtnEvent
+    /** The phone at the other end of [sessionKey] took a message as the one it was meant for. A hint only: its word is not proof. */
+    data class HandedOver(val recipientNodeIdHex: String, val sessionKey: String) : DtnEvent
     data class OutgoingStateChanged(val message: OutgoingMessage) : DtnEvent
     data class BundleStored(val bundleKeyShort: String, val origin: BundleOrigin, val tokens: Int, val hopCount: Int) : DtnEvent
     data class BundleRemoved(val bundleKeyShort: String, val reason: String) : DtnEvent
@@ -445,6 +447,7 @@ class DtnNode(
         }
         if (ack.status == AckStatus.PERSISTED || ack.status == AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT) {
             store.outgoing(ack.bundleId)?.let { outgoing ->
+                if (ack.status == AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT) emit(DtnEvent.HandedOver(outgoing.recipientNodeId.toHex(), budget.peerSessionKey))
                 if (outgoing.state == DeliveryState.QUEUED) {
                     val updated = outgoing.copy(state = DeliveryState.RELAYED, updatedWallMs = clock.wallMs())
                     store.putOutgoing(updated)

@@ -515,7 +515,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 modifier = modifier
             )
 
-            Route.Experimental -> ExperimentalScreen(onBack = ::pop, modifier = modifier)
+            Route.Experimental -> ExperimentalScreen(state.contacts, onBack = ::pop, modifier = modifier)
 
             is Route.Contact -> {
                 val contact = state.contacts.firstOrNull { it.nodeId.toHex() == route.nodeIdHex }

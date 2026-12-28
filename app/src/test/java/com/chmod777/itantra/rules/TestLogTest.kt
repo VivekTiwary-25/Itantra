@@ -45,6 +45,14 @@ class TestLogTest {
     }
 
     @Test
+    fun `a range test can be read from it`() {
+        val fields = ",\"link\":\"ble-c-1\",\"phy\":\"LONG\",\"rssi\":-91,\"heard_ago_ms\":1200,\"sent\":9,\"arrived\":7,\"waiting\":2"
+        assertEquals(true, TestLog.line(event(fields), now)!!.endsWith("\"ev\":\"x\"$fields}"))
+        val change = ",\"switch\":\"long_range\",\"on\":true"
+        assertEquals(true, TestLog.line(event(change), now)!!.contains(change))
+    }
+
+    @Test
     fun `half a line, as a stopped app leaves it, is skipped`() {
         assertNull(TestLog.line("{\"t_ns\":5,\"wall_ms\":${now - hour},\"ev\":\"fra", now))
         assertNull(TestLog.line("", now))

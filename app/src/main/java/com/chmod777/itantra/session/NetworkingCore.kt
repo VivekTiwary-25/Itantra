@@ -47,6 +47,8 @@ interface SessionHandle : FrameSink {
     val handshakeHash: ByteArray
     val openedAtNs: Long
     val negotiatedMtu: Int?
+    /** How this connection sends now, as the radio reports it. */
+    val phy: LinkPhy get() = LinkPhy.UNKNOWN
     /** Which of the two phones made the connection. Each side can say it of itself, and neither can say both. */
     val weCalled: Boolean
     suspend fun close()
@@ -157,6 +159,7 @@ class NetworkingCore(
             override val handshakeHash get() = secure.handshakeHash
             override val openedAtNs = clock.monotonicNs()
             override val negotiatedMtu get() = secure.link.negotiatedMtu
+            override val phy get() = secure.link.phy
             override val weCalled get() = secure.link.role == LinkRole.INITIATOR
             override suspend fun sendFrame(frame: ProtocolFrame) {
                 secure.send(frame.encode())

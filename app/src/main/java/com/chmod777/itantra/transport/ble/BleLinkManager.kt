@@ -219,6 +219,9 @@ class BleLinkManager(
         }
     }
 
+    /** What its signal was like when it was last heard. */
+    fun heard(shortIdHex: String): ObservedPeer? = observations[shortIdHex]?.let { seen(shortIdHex, it, clock.elapsedMs()) }
+
     private fun payload() = AdvertisementPayload.of(localShortId, receiving, signal.open, signal.help, clock.elapsedMs() - signal.startedAtMs)
 
     /** Restarts signalling or listening only when what they should do has changed. */
@@ -508,17 +511,17 @@ class BleLinkManager(
     }
 
     private fun publishPeers(now: Long) {
-        mutablePeers.value = observations.map { (id, o) ->
-            ObservedPeer(
-                shortIdHex = id,
-                rssi = o.hit.rssi,
-                sosActive = o.hit.payload.sosActive,
-                receiving = o.hit.payload.receiving,
-                lastSeenAgoMs = now - o.lastSeenMs,
-                linked = links.containsKey(id),
-            )
-        }.sortedByDescending { it.rssi }
+        mutablePeers.value = observations.map { (id, o) -> seen(id, o, now) }.sortedByDescending { it.rssi }
     }
+
+    private fun seen(id: String, o: Observation, now: Long) = ObservedPeer(
+        shortIdHex = id,
+        rssi = o.hit.rssi,
+        sosActive = o.hit.payload.sosActive,
+        receiving = o.hit.payload.receiving,
+        lastSeenAgoMs = now - o.lastSeenMs,
+        linked = links.containsKey(id),
+    )
 
     private fun publishStatus() {
         mutableStatus.value = DiscoveryStatus(

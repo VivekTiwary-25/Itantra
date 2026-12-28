@@ -13,10 +13,12 @@ import com.chmod777.itantra.metrics.BenchmarkParams
 import com.chmod777.itantra.network.ItantraNetwork
 import com.chmod777.itantra.protocol.SosCategory
 import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.service.Experiments
 import com.chmod777.itantra.service.MeshService
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.service.SoundPlayer
 import com.chmod777.itantra.session.SessionFaultInjection
+import com.chmod777.itantra.transport.ble.longRangeSupport
 import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.rules.ContactAlertSettings
 import com.chmod777.itantra.rules.ContactSound
@@ -89,6 +91,11 @@ class ValidationReceiver : BroadcastReceiver() {
             // What headphones do to a phone when they connect: another service comes and goes in its list.
             "gatt_service" -> write(context, "gatt_service", mapOf("on" to intent.getBooleanExtra("on", true), "ok" to OtherGattService.set(context, intent.getBooleanExtra("on", true))))
             "watch_main" -> MainWatch.start()
+            // --es switch long_range|high_power|name_hints --ez on true
+            "experiment" -> {
+                Experiments.all.first { it.name == intent.getStringExtra("switch") }.set(intent.getBooleanExtra("on", true))
+                write(context, "experiment", mapOf("now" to Experiments.positions()))
+            }
             "miss_service_changes" -> SessionFaultInjection.missServiceChanges = intent.getBooleanExtra("on", true)
             // As if those phones were out of range. Short IDs, with commas between. Empty: everybody is in range again.
             "out_of_range" -> {
@@ -279,6 +286,9 @@ class ValidationReceiver : BroadcastReceiver() {
                 "outgoing" to NetworkingRuntime.dtn.outgoingMessages().groupingBy { it.state.name }.eachCount().toString(),
                 "delivered" to NetworkingRuntime.dtn.deliveredMessages().size,
                 "bundles" to NetworkingRuntime.dtn.storedBundles().joinToString(";") { "${it.storageKey.take(8)}:${it.origin}:t=${it.copyTokens}" },
+                "experiments" to Experiments.positions(),
+                "can_long_range" to longRangeSupport(context),
+                "phones" to session?.connectedPhones()?.joinToString(";") { "${it.linkId}:${it.facts.phy}:${it.facts.signalDbm}:${it.facts.messages?.run { "$sent/$arrived/$waiting" }}" },
                 "contacts" to NetworkingRuntime.database.all().joinToString(";") { it.localName },
                 "people" to NetworkingRuntime.database.all().joinToString(";") { "${it.localName}:${it.trustMethod}:tag=${it.blockTagHex != null}" },
                 "blocked" to NetworkingRuntime.database.blocked().size,
