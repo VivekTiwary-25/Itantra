@@ -68,6 +68,7 @@ object FullTestLog {
             "bluetooth_allowed" to "${BluetoothPermissions.areGranted(context)}",
             "battery_unrestricted" to "${power.isIgnoringBatteryOptimizations(context.packageName)}",
             "power_saver" to "${power.isPowerSaveMode}",
+            "experiments" to Experiments.positions(),
             "written_at" to "$nowMs",
         ) + ends
     }

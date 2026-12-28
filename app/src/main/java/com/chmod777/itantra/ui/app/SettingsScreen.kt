@@ -67,6 +67,7 @@ internal fun SettingsScreen(
     onReceivingChange: (SosReceiving) -> Unit,
     onSetup: () -> Unit,
     onLicences: () -> Unit,
+    onExperimental: () -> Unit,
     onSosHistory: () -> Unit,
     onRenameSelf: (String) -> Unit,
     onAddContact: () -> Unit,
@@ -172,6 +173,8 @@ internal fun SettingsScreen(
             LinkRow("Blocked people", if (blockedCount == 0) "Nobody is blocked." else "$blockedCount blocked. You can undo it.", onBlocked)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
             LinkRow("Past SOS chats", "They are kept, and nobody can change them.", onSosHistory)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+            LinkRow("Experimental", "Range and speech, being tried out.", onExperimental)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
             LinkRow("Licences", "The work of others inside iTantra.", onLicences)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))

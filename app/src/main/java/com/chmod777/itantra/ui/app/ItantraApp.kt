@@ -95,6 +95,7 @@ sealed interface Route {
     /** What Android still has to allow. */
     data object Setup : Route
     data object Licences : Route
+    data object Experimental : Route
 
     data object ReportProblem : Route
 
@@ -150,6 +151,7 @@ private fun encodeRoute(route: Route): String = when (route) {
     is Route.SosPast -> "sospast:" + route.sosIdHex
     Route.Setup -> "setup"
     Route.Licences -> "licences"
+    Route.Experimental -> "experimental"
     Route.SosActive -> "sosactive"
     Route.IncomingSos -> "sosincoming"
     Route.ReportProblem -> "report"
@@ -173,6 +175,7 @@ private fun decodeRoute(value: String): Route = when {
     value.startsWith("sospast:") -> Route.SosPast(value.removePrefix("sospast:"))
     value == "setup" -> Route.Setup
     value == "licences" -> Route.Licences
+    value == "experimental" -> Route.Experimental
     value == "sosactive" -> Route.SosActive
     value == "sosincoming" -> Route.IncomingSos
     value == "report" -> Route.ReportProblem
@@ -498,6 +501,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onReceivingChange = state::setReceiving,
                 onSetup = { push(Route.Setup) },
                 onLicences = { push(Route.Licences) },
+                onExperimental = { push(Route.Experimental) },
                 onSosHistory = { push(Route.SosHistory) },
                 onRenameSelf = state::renameSelf,
                 onAddContact = { push(Route.AddPerson) },
@@ -510,6 +514,8 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 onDeveloper = if (isDebugBuild) ({ push(Route.LegacyMain) }) else null,
                 modifier = modifier
             )
+
+            Route.Experimental -> ExperimentalScreen(onBack = ::pop, modifier = modifier)
 
             is Route.Contact -> {
                 val contact = state.contacts.firstOrNull { it.nodeId.toHex() == route.nodeIdHex }

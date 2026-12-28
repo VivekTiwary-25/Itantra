@@ -213,6 +213,7 @@ object NetworkingRuntime {
         app = context.applicationContext
         clock = AndroidDtnClock(app)
         prefs = app.getSharedPreferences("itantra_networking", Context.MODE_PRIVATE)
+        Experiments.init(app)
         mutableReceiving.value = SosReceiving.entries.firstOrNull { it.name == prefs.getString(KEY_RECEIVING, null) } ?: SosReceiving.NORMAL
         keyManager = KeyManager(app)
         val loaded = keyManager.loadOrCreate(defaultDisplayName = "iTantra user")
