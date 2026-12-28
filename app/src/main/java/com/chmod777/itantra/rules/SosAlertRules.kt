@@ -11,7 +11,7 @@ enum class SosSound { SILENT, NOTIFICATION, ALARM, SHORT_TONE }
 class SosAlertRules(private val config: PlanConfig) {
     /** When an SOS of theirs last made a sound. */
     private val lastFromPerson = HashMap<String, Long>()
-    private val knownSos = HashSet<String>()
+    private val knownSos = LinkedHashSet<String>()
     private val sounds = ArrayDeque<Long>()
     private var mutedUntil = Long.MIN_VALUE
 
@@ -23,18 +23,69 @@ class SosAlertRules(private val config: PlanConfig) {
     /** SOS from apps without a pass share one sound, whoever sends them. Only used with pass enforcement on. */
     private var lastUnprovenAt: Long? = null
     private var unprovenWaiting = false
+    private var changed = false
+
+    /** True once after something changed that [memory] keeps. */
+    fun takeChanged(): Boolean = changed.also { changed = false }
+
+    /**
+     * What must not be forgotten when the phone is switched off: which SOS made their sound already, the
+     * limits, "Mute all", and an alarm that nobody has seen. Times are written as the clock on the wall
+     * shows them, because the other clock starts anew.
+     */
+    fun memory(nowMs: Long, wallMs: Long): String {
+        fun wall(atMs: Long) = wallMs - (nowMs - atMs)
+        return buildList {
+            knownSos.forEach { add("known $it") }
+            lastFromPerson.filterValues { nowMs - it < config.samePersonQuietMs }.forEach { (person, at) -> add("person $person ${wall(at)}") }
+            sounds.forEach { add("sound ${wall(it)}") }
+            if (isMuted(nowMs)) add("muted ${wall(mutedUntil)}")
+            lastLoudAt?.let { add("loud ${wall(it)}") }
+            lastUnprovenAt?.let { add("unproven ${wall(it)}") }
+            cycleStart?.let { add("alarm ${wall(it)} $ringsInCycle") }
+            if (waitingForGap) add("waiting")
+            if (unprovenWaiting) add("unproven-waiting")
+        }.joinToString("\n")
+    }
+
+    /** Takes over what [memory] wrote. A clock on the wall that was changed meanwhile can never make a limit longer than it is. */
+    fun recall(memory: String, nowMs: Long, wallMs: Long) = memory.lineSequence().map { it.split(' ') }.forEach { words ->
+        val at = words.lastOrNull()?.toLongOrNull()?.let { nowMs - (wallMs - it).coerceAtLeast(0) }
+        when {
+            words[0] == "known" && words.size == 2 -> knownSos += words[1]
+            words[0] == "waiting" -> waitingForGap = lastLoudAt != null
+            words[0] == "unproven-waiting" -> unprovenWaiting = true
+            words[0] == "alarm" && words.size == 3 -> {
+                cycleStart = nowMs - (wallMs - (words[1].toLongOrNull() ?: return@forEach)).coerceAtLeast(0)
+                ringsInCycle = words[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+            }
+            at == null -> Unit
+            words[0] == "person" && words.size == 3 -> lastFromPerson[words[1]] = at
+            words[0] == "sound" -> sounds.addLast(at)
+            words[0] == "loud" -> lastLoudAt = at
+            words[0] == "unproven" -> lastUnprovenAt = at
+            words[0] == "muted" -> mutedUntil = nowMs + (words[1].toLong() - wallMs).coerceIn(0, config.muteAllSosMs)
+        }
+    }
 
     fun muteAll(nowMs: Long) {
         mutedUntil = nowMs + config.muteAllSosMs
+        changed = true
         stopCycle()
     }
 
-    fun unmute() { mutedUntil = Long.MIN_VALUE }
+    fun unmute() {
+        mutedUntil = Long.MIN_VALUE
+        changed = true
+    }
+
     fun isMuted(nowMs: Long) = nowMs < mutedUntil
 
     /** [person] is whatever stable thing this phone knows the sender by. */
     fun onSos(sosId: String, person: String, receiving: SosReceiving, helpingSomeone: Boolean, nowMs: Long, proven: Boolean = true): SosSound {
         if (receiving == SosReceiving.OFF || !knownSos.add(sosId)) return SosSound.SILENT
+        changed = true
+        if (knownSos.size > config.sosSoundsRemembered) knownSos.remove(knownSos.first())
         if (!proven) return if (isMuted(nowMs)) SosSound.SILENT else unproven(receiving, helpingSomeone, nowMs)
         if (isMuted(nowMs)) return SosSound.SILENT
         val before = lastFromPerson[person]
@@ -106,6 +157,7 @@ class SosAlertRules(private val config: PlanConfig) {
     }
 
     private fun stopCycle() {
+        if (cycleStart != null || waitingForGap || unprovenWaiting) changed = true
         cycleStart = null
         ringsInCycle = 0
         waitingForGap = false
@@ -128,7 +180,9 @@ class SosAlertRules(private val config: PlanConfig) {
     }
 
     /** Call at [nextTickAt] or later. A late call rings once and never catches up with several. */
-    fun tick(nowMs: Long): SosSound {
+    fun tick(nowMs: Long): SosSound = ring(nowMs).also { if (it != SosSound.SILENT) changed = true }
+
+    private fun ring(nowMs: Long): SosSound {
         val due = provenTickAt()
         if (due == null || nowMs < due) {
             return if (unprovenWaiting && nowMs >= unprovenDueAt()) unprovenRing(nowMs, SosSound.ALARM) else SosSound.SILENT

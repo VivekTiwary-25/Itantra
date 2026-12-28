@@ -72,7 +72,6 @@ object AlertCenter {
     @Volatile private var toneOn = false
     @Volatile private var lastToneMs = -1_000_000L
     private var sosCardWanted = false
-    private var again = 0
 
     /** What the user is looking at right now, set by the screens and null in the background. */
     var onScreen: OnScreen? = null
@@ -106,6 +105,7 @@ object AlertCenter {
         LiveSession.init(app)
         createChannels()
         val sos = NetworkingRuntime.sos
+        recallSosSounds(sos.incomingOffers.value)
         main.launch { sos.events.collect(::onSosEvent) }
         main.launch { NetworkingRuntime.people.requests.map { it.size }.distinctUntilChanged().collect(::showRequests) }
         main.launch { sos.incomingOffers.collect(::showSosCard) }
@@ -121,7 +121,7 @@ object AlertCenter {
         val now = SystemClock.elapsedRealtime()
         when (event) {
             is SosEvent.Asked -> newSos(event.alertKey, event.personKey ?: event.sosIdHex, event.proven, now)
-            is SosEvent.NeedsHelpAgain -> newSos("${event.sosIdHex}/${again++}", personOf(event.sosIdHex), event.proven, now)
+            is SosEvent.NeedsHelpAgain -> newSos("${event.sosIdHex}/again/${System.currentTimeMillis()}", personOf(event.sosIdHex), event.proven, now)
             is SosEvent.HelperAccepted -> chatCard(event.sosIdHex, "Someone is coming", "They accepted your SOS.", mine = true)
             is SosEvent.HelperGone -> chatCard(event.sosIdHex, "Your helper is not coming", "Asking other people again.", mine = true)
             is SosEvent.ChatLine -> if (!event.line.fromMe) {
@@ -131,6 +131,21 @@ object AlertCenter {
             is SosEvent.Ended -> notifications().cancel(event.sosIdHex, CHAT_ID)
         }
         step()
+    }
+
+    private val soundMemory by lazy { app.getSharedPreferences(SOUND_MEMORY, Context.MODE_PRIVATE) }
+
+    /** Before anything can ring: which SOS made their sound already. An alarm that nobody has seen goes on, and so does its card. */
+    private fun recallSosSounds(offers: List<IncomingSos>) {
+        desk.sosRules.recall(soundMemory.getString(SOUND_MEMORY, null) ?: return, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        if (desk.sosRules.nextTickAt() == null) return
+        sosCardWanted = true
+        showSosCard(offers)
+        step()
+    }
+
+    private fun keepSosSounds(now: Long) {
+        if (desk.sosRules.takeChanged()) soundMemory.edit().putString(SOUND_MEMORY, desk.sosRules.memory(now, System.currentTimeMillis())).apply()
     }
 
     private fun personOf(sosIdHex: String) =
@@ -187,7 +202,10 @@ object AlertCenter {
         onSosSeen()
     }
 
-    fun unmuteSos() = desk.sosRules.unmute()
+    fun unmuteSos() {
+        desk.sosRules.unmute()
+        keepSosSounds(SystemClock.elapsedRealtime())
+    }
     val sosMuted: Boolean get() = desk.sosRules.isMuted(SystemClock.elapsedRealtime())
 
     private fun chatCard(sosIdHex: String, title: String, text: String, mine: Boolean) {
@@ -468,6 +486,7 @@ object AlertCenter {
     private fun step() {
         val now = SystemClock.elapsedRealtime()
         val step = desk.step(SoundArbiter.Phone(player.inCall, CaptureSession.dictatingSinceMs), now)
+        keepSosSounds(now)
         if (step.stop) stopSound()
         step.buzz?.let(player::buzz)
         step.start?.let(::startSound)
@@ -592,6 +611,7 @@ object AlertCenter {
     const val OPEN_LIVE = "live"
     const val OPEN_LIVE_JOIN = "live-join"
     const val TEST_PERSON = "test"
+    private const val SOUND_MEMORY = "sos_sounds"
     private const val ACTION_NOT_NOW = "com.chmod777.itantra.action.NOT_NOW"
     internal const val ACTION_PRIORITY_SEEN = "com.chmod777.itantra.action.PRIORITY_SEEN"
     internal const val ACTION_PLAY = "com.chmod777.itantra.action.PLAY"

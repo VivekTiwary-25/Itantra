@@ -96,4 +96,85 @@ class SosAlertRulesTest {
         assertEquals(SosSound.ALARM, rules.tick(500_000))
         assertEquals(SosSound.SILENT, rules.tick(501_000))
     }
+
+    // --- The phone is switched off and on. Its own clock starts at zero again, the clock on the wall goes on.
+
+    private val wallAtZero = 1_800_000_000_000L
+    /** Switched off at second [off], and [awayS] later on again. Gives the rules of the new start, and its first second on the clock that the old one used. */
+    private fun restarted(before: SosAlertRules, off: Int, awayS: Int = 60, wallMovedS: Long = 0): SosAlertRules {
+        val saved = before.memory(off * 1_000L, wallAtZero + off * 1_000L)
+        return SosAlertRules(PlanConfig.DEFAULT).also { it.recall(saved, 5_000, wallAtZero + (off + awayS + wallMovedS) * 1_000L) }
+    }
+
+    @Test
+    fun `an SOS that made its sound makes no other one after a restart`() {
+        listOf("a", "b", "c").forEachIndexed { i, id -> assertEquals(SosSound.NOTIFICATION, sos(i * 60, "p$id", id = id)) }
+        val after = restarted(rules, off = 130)
+        for (id in listOf("a", "b", "c")) assertEquals(id, SosSound.SILENT, after.onSos(id, "p$id", NORMAL, false, 6_000))
+        assertEquals("three in fifteen minutes", SosSound.SILENT, after.onSos("d", "pd", NORMAL, false, 6_000))
+        // The first of the three was 190 seconds before the new start.
+        assertEquals(SosSound.SILENT, after.onSos("e", "pe", NORMAL, false, 5_000 + (900 - 191) * 1_000L))
+        assertEquals(SosSound.NOTIFICATION, after.onSos("f", "pf", NORMAL, false, 5_000 + (900 - 190) * 1_000L))
+    }
+
+    @Test
+    fun `the five minutes for one person go on over a restart`() {
+        sos(0, "ravi", id = "a")
+        val after = restarted(rules, off = 100, awayS = 60)
+        assertEquals(SosSound.SILENT, after.onSos("b", "ravi", NORMAL, false, 5_000 + 139_000))
+        assertEquals(SosSound.NOTIFICATION, after.onSos("c", "ravi", NORMAL, false, 5_000 + 140_000))
+    }
+
+    @Test
+    fun `mute all goes on over a restart, and never longer than its hour`() {
+        rules.muteAll(0)
+        assertTrue(restarted(rules, off = 60).isMuted(5_000 + 3_479_000))
+        assertEquals(false, restarted(rules, off = 60).isMuted(5_000 + 3_480_000))
+        assertEquals("the clock on the wall was set back", false, restarted(rules, off = 60, wallMovedS = -900_000).isMuted(5_000 + 3_600_000))
+    }
+
+    @Test
+    fun `an alarm that nobody has seen goes on after a restart, as if the phone had slept`() {
+        assertEquals(SosSound.ALARM, sos(0, "ravi", FIRST_RESPONDER, id = "a"))
+        val after = restarted(rules, off = 30, awayS = 60)
+        assertEquals(SosSound.SILENT, after.onSos("a", "ravi", FIRST_RESPONDER, false, 5_000))
+        // Its second ring was due while the phone was off. Then again at 240, 420, 600 and 780 seconds.
+        val rang = (0..1_000).filter { after.tick(5_000 + it * 1_000L) == SosSound.ALARM }
+        assertEquals(listOf(0, 150, 330, 510, 690), rang)
+    }
+
+    @Test
+    fun `an alarm that was seen stays silent after a restart`() {
+        sos(0, "ravi", FIRST_RESPONDER, id = "a")
+        rules.onSeen()
+        val after = restarted(rules, off = 30)
+        assertEquals(SosSound.SILENT, after.onSos("a", "ravi", FIRST_RESPONDER, false, 5_000))
+        assertTrue((0..1_000).all { after.tick(5_000 + it * 1_000L) == SosSound.SILENT })
+    }
+
+    @Test
+    fun `a memory that is damaged or missing stops nothing`() {
+        for (text in listOf("", "known", "person x y\n\u0000sound\nmuted -", "sound 99999999999999999999")) {
+            val fresh = SosAlertRules(PlanConfig.DEFAULT).also { it.recall(text, 5_000, wallAtZero) }
+            assertEquals(text, SosSound.NOTIFICATION, fresh.onSos("a", "ravi", NORMAL, false, 6_000))
+        }
+    }
+
+    @Test
+    fun `what is remembered does not grow for ever`() {
+        repeat(5_000) { sos(it) }
+        assertTrue(rules.memory(5_000_000, wallAtZero).lines().size < 700)
+    }
+
+    @Test
+    fun `it says when there is something new to keep`() {
+        assertEquals(false, rules.takeChanged())
+        sos(0, id = "a")
+        assertEquals(true, rules.takeChanged())
+        sos(1, id = "a")
+        assertEquals(SosSound.SILENT, rules.tick(2_000))
+        assertEquals(false, rules.takeChanged())
+        rules.muteAll(3_000)
+        assertEquals(true, rules.takeChanged())
+    }
 }

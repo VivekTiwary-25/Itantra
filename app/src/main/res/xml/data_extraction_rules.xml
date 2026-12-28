@@ -9,6 +9,7 @@
         <exclude domain="database" path="itantra_net.db-shm" />
         <exclude domain="database" path="itantra_net.db-journal" />
         <exclude domain="sharedpref" path="itantra_networking.xml" />
+        <exclude domain="sharedpref" path="sos_sounds.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="itantra_net.db" />
@@ -16,5 +17,6 @@
         <exclude domain="database" path="itantra_net.db-shm" />
         <exclude domain="database" path="itantra_net.db-journal" />
         <exclude domain="sharedpref" path="itantra_networking.xml" />
+        <exclude domain="sharedpref" path="sos_sounds.xml" />
     </device-transfer>
 </data-extraction-rules>

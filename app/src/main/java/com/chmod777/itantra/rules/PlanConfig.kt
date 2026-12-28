@@ -68,6 +68,8 @@ data class PlanConfig(
     /** Another SOS from the same person this soon after one that made a sound updates the notification silently. Not longer: it may mean that things got worse. */
     val samePersonQuietMs: Long = 5 * MINUTE,
     val muteAllSosMs: Long = 60 * MINUTE,
+    /** So many SOS are remembered, also over a restart, so that none of them makes its sound twice. */
+    val sosSoundsRemembered: Int = 500,
 
     // --- SOS alarm, first responder ---
     val alarmSecondAfterMs: Long = 1 * MINUTE,
