@@ -102,7 +102,7 @@ class LongRangeScanner(private val context: Context, private val metrics: Metric
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val payload = AdvertisementPayload.parse(result.scanRecord?.getServiceData(ParcelUuid(GattProfile.SERVICE_UUID))) ?: return
-                // Some phones also report normal signals here. The normal scan has those already.
+                // Normal signals are reported here too. The normal scan has those already.
                 if (result.primaryPhy == BluetoothDevice.PHY_LE_CODED) onHit(ScanHit(result.device, payload, result.rssi, coded = true))
             }
 
@@ -113,7 +113,8 @@ class LongRangeScanner(private val context: Context, private val metrics: Metric
         }
         try {
             // Android listens as often as the busiest of an app's scans asks for, so this one needs no pace of its own.
-            val how = ScanSettings.Builder().setLegacy(false).setPhy(BluetoothDevice.PHY_LE_CODED)
+            // Not PHY_LE_CODED alone: with that, some phones report nothing but normal signals, and no error either.
+            val how = ScanSettings.Builder().setLegacy(false).setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
                 .setScanMode(ScanSettings.SCAN_MODE_BALANCED).setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES).setReportDelay(0).build()
             callback = cb
             scanning = true
