@@ -524,8 +524,11 @@ object AlertCenter {
 
     private fun startSound(sound: Sound) {
         toneOn = sound.tone != Tone.SPEECH
+        val stopsBefore = stops
         // Whatever is wrong with the light or the screen, the alarm rings.
         runCatching { lightUp(sound) }.onFailure { NetworkingRuntime.metrics.record("sos_light", mapOf("state" to "failed", "cause" to it.javaClass.simpleName)) }
+        // The last SOS ended in this very moment. Starting now would be a sound that nothing stops.
+        if (stops != stopsBefore) return
         NetworkingRuntime.metrics.record("sound_start", mapOf("tone" to sound.tone.name, "kind" to sound.kind.name))
         if (sound.tone != Tone.SPEECH) {
             player.start(sound.tone) { ended(sound.id) }
@@ -544,7 +547,10 @@ object AlertCenter {
         }
     }
 
+    private var stops = 0
+
     private fun stopSound() {
+        stops++
         SosFlash.stop()
         NetworkingRuntime.metrics.record("sound_stop", emptyMap())
         quiet()
