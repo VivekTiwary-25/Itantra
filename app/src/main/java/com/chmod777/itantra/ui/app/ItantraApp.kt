@@ -632,6 +632,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         onHoldStart = startListening,
                         onHoldEnd = { stopListening(SOS_CHAT, it) },
                         listening = listening,
+                        onPlay = { state.speakAgain(it.text, it.language) },
                         realApp = sos.helperRealApp,
                         actions = {
                             AskerActions(
@@ -675,6 +676,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         onHoldStart = {},
                         onHoldEnd = {},
                         listening = false,
+                        onPlay = { state.speakAgain(it.text, it.language) },
                         canWrite = false,
                         modifier = modifier
                     )
@@ -720,6 +722,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         onHoldStart = startListening,
                         onHoldEnd = { stopListening(SOS_CHAT, it) },
                         listening = listening,
+                        onPlay = { state.speakAgain(it.text, it.language) },
                         canWrite = offer.phase == IncomingSosPhase.ACTIVE,
                         realApp = offer.realApp,
                         actions = {

@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -296,6 +297,8 @@ internal fun SosChatScreen(
     onHoldStart: () -> Unit,
     onHoldEnd: (Long) -> Unit,
     listening: Boolean,
+    /** Only ever by a tap. Read aloud by itself, a line could give away someone who is hiding. */
+    onPlay: (SosChatLine) -> Unit,
     modifier: Modifier = Modifier,
     /** False once it is over. The chat stays readable for ever. */
     canWrite: Boolean = true,
@@ -332,7 +335,7 @@ internal fun SosChatScreen(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(lines) { line -> ChatBubble(line) }
+            items(lines) { line -> ChatBubble(line) { onPlay(line) } }
         }
 
         if (canWrite) WordsRow(
@@ -480,19 +483,24 @@ private fun spaced(code: String): String =
     if (code.length == 6) code.substring(0, 3) + "  " + code.substring(3) else code
 
 @Composable
-private fun ChatBubble(line: SosChatLine) {
+private fun ChatBubble(line: SosChatLine, onPlay: () -> Unit) {
     val mine = line.fromMe
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
     ) {
-        Box(
+        Row(
             Modifier
+                .weight(1f, fill = false)
                 .clip(RoundedCornerShape(18.dp))
                 .background(if (mine) Ink.sosSurface else Ink.surface)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(start = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(line.text, color = Ink.text, fontSize = 16.sp, lineHeight = 22.sp)
+            Text(line.text, color = Ink.text, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f, fill = false).padding(vertical = 10.dp))
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(50)).clickable(onClick = onPlay), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Ink.gold, modifier = Modifier.size(24.dp))
+            }
         }
     }
 }

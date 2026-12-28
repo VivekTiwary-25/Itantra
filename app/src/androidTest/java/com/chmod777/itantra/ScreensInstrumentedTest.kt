@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,6 +31,7 @@ import com.chmod777.itantra.rules.LongRangeSupport
 import com.chmod777.itantra.rules.TestRing
 import com.chmod777.itantra.service.Experiments
 import com.chmod777.itantra.session.SessionFaultInjection
+import com.chmod777.itantra.sos.SosChatLine
 import com.chmod777.itantra.transport.ble.longRangeSupport
 import com.chmod777.itantra.ui.app.Direction
 import com.chmod777.itantra.ui.app.ExperimentalScreen
@@ -41,6 +43,7 @@ import com.chmod777.itantra.ui.app.MessageMode
 import com.chmod777.itantra.ui.app.Route
 import com.chmod777.itantra.ui.app.SendOverlay
 import com.chmod777.itantra.ui.app.SetupScreen
+import com.chmod777.itantra.ui.app.SosChatScreen
 import com.chmod777.itantra.ui.app.StoppedStrip
 import com.chmod777.itantra.ui.app.TestRingRow
 import com.chmod777.itantra.ui.app.UiMessage
@@ -162,6 +165,23 @@ class ScreensInstrumentedTest {
             SessionFaultInjection.longRange = SessionFaultInjection.LongRangeFault.NONE
             Experiments.nameHints.set(before)
         }
+    }
+
+    @Test
+    fun anSosChatLineIsPlayedByATapAndNeverByItself() {
+        val played = ArrayList<String>()
+        var lines by mutableStateOf(listOf(SosChatLine(false, "en", "I am behind the school", 1_000)))
+        screen.setContent {
+            ItantraTheme {
+                SosChatScreen("Helping", null, null, lines, "", {}, {}, {}, {}, {}, {}, listening = false, onPlay = { played += it.text })
+            }
+        }
+        screen.waitForIdle()
+        lines = lines + SosChatLine(false, "en", "Two of us", 2_000, 1)
+        screen.waitForIdle()
+        assertEquals(emptyList<String>(), played)
+        screen.onAllNodesWithContentDescription("Play")[1].performClick()
+        assertEquals(listOf("Two of us"), played)
     }
 
     @Test
