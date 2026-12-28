@@ -48,6 +48,29 @@ class AlertDeskTest {
     }
 
     @Test
+    fun `only the first ring for an SOS may come with light`() {
+        val lights = ArrayList<Pair<Long, Boolean>>()
+        fun ring(seconds: Int) = repeat(seconds) {
+            val before = playing
+            step()
+            playing?.let { if (it !== before && it.tone == Tone.ALARM) lights += now / 1_000 to it.light }
+            now += 1_000
+        }
+        sos("1", FIRST_RESPONDER)
+        ring(300)
+        assertEquals(listOf(0L to true, 60L to false, 240L to false), lights)
+        desk.onSosListSeen()
+        sos("2", FIRST_RESPONDER)
+        ring(100)
+        assertEquals("a new SOS after the list was seen", listOf(300L to true, 360L to false), lights.drop(3))
+        desk.onSosListSeen()
+        ring(60)
+        sos("3", FIRST_RESPONDER, helping = true)
+        ring(5)
+        assertEquals("the short tone while helping", false, lights.last().second)
+    }
+
+    @Test
     fun `a first responder hears the alarm at once, after a minute, then every three until they look`() {
         sos("1", FIRST_RESPONDER)
         run(500)

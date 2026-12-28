@@ -4,8 +4,8 @@ enum class Tone { ALARM, PRIORITY, RING, CHIME, SPEECH }
 
 enum class Buzz { SHORT, NORMAL }
 
-/** [lastsMs] is null for something that plays to its own end, like speech or a chime. */
-data class Sound(val id: String, val kind: SoundKind, val tone: Tone, val sinceMs: Long, val lastsMs: Long? = null)
+/** [lastsMs] is null for something that plays to its own end, like speech or a chime. [light]: the first ring of an SOS alarm, which may come with light. */
+data class Sound(val id: String, val kind: SoundKind, val tone: Tone, val sinceMs: Long, val lastsMs: Long? = null, val light: Boolean = false)
 
 /**
  * Everything that may make this phone sound or shake, decided in one place. It knows nothing about
@@ -40,7 +40,7 @@ class AlertDesk(private val config: PlanConfig = PlanConfig.DEFAULT) {
     private fun ringForSos(sound: SosSound, nowMs: Long) = when (sound) {
         SosSound.SILENT -> Unit
         SosSound.NOTIFICATION -> offer(Sound(SOS, SoundKind.CHIME, Tone.CHIME, nowMs))
-        SosSound.ALARM -> offer(Sound(SOS, SoundKind.RESPONDER_ALARM, Tone.ALARM, nowMs, config.alarmRingMs))
+        SosSound.ALARM -> offer(Sound(SOS, SoundKind.RESPONDER_ALARM, Tone.ALARM, nowMs, config.alarmRingMs, light = sosRules.firstRing))
         SosSound.SHORT_TONE -> offer(Sound(SOS, SoundKind.RESPONDER_ALARM, Tone.ALARM, nowMs, config.helpingToneMs))
     }
 

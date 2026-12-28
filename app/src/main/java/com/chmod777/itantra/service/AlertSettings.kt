@@ -38,6 +38,11 @@ class AlertSettings(context: Context) {
         get() = prefs.getBoolean(KEEP_INFORMED, false)
         set(value) = prefs.edit().putBoolean(KEEP_INFORMED, value).apply()
 
+    /** The first ring of a first responder's alarm comes with light when the phone is locked or dark. */
+    var flashForSos: Boolean
+        get() = prefs.getBoolean(FLASH_SOS, true)
+        set(value) = prefs.edit().putBoolean(FLASH_SOS, value).apply()
+
     fun forContact(nodeIdHex: String): ContactAlertSettings {
         val parts = prefs.getString(CONTACT + nodeIdHex, null)?.split('|') ?: return ContactAlertSettings()
         return ContactAlertSettings(
@@ -63,6 +68,7 @@ class AlertSettings(context: Context) {
         const val AUTO_SEND = "auto_send"
         const val CLOCK = "clock_style"
         const val KEEP_INFORMED = "keep_informed"
+        const val FLASH_SOS = "flash_sos"
         const val CONTACT = "contact:"
     }
 }

@@ -97,14 +97,24 @@ internal fun <T> Choice(options: List<Triple<T, String, String>>, chosen: T, onC
     }
 
 @Composable
-internal fun ReceivingChoice(chosen: SosReceiving, onChoose: (SosReceiving) -> Unit) = Choice(
-    listOf(
-        Triple(SosReceiving.NORMAL, "Tell me once", "One ordinary notification. It never repeats and never gets louder."),
-        Triple(SosReceiving.FIRST_RESPONDER, "First responder", "A loud alarm, also in silent mode, that repeats for up to 15 minutes until you look."),
-        Triple(SosReceiving.OFF, "Off", "You are never asked."),
-    ),
-    chosen, onChoose,
-)
+internal fun ReceivingChoice(chosen: SosReceiving, onChoose: (SosReceiving) -> Unit) = Column {
+    Choice(
+        listOf(
+            Triple(SosReceiving.NORMAL, "Tell me once", "One ordinary notification. It never repeats and never gets louder."),
+            Triple(SosReceiving.FIRST_RESPONDER, "First responder", "A loud alarm, also in silent mode, that repeats for up to 15 minutes until you look."),
+            Triple(SosReceiving.OFF, "Off", "You are never asked."),
+        ),
+        chosen, onChoose,
+    )
+    if (chosen == SosReceiving.FIRST_RESPONDER) {
+        var on by remember { mutableStateOf(AlertCenter.settings.flashForSos) }
+        Spacer(Modifier.height(8.dp))
+        SwitchRow("Flash light for SOS", "On a locked or dark phone, the first ring flashes the screen and the flashlight. At most 2 flashes a second.", on) {
+            on = it
+            AlertCenter.settings.flashForSos = it
+        }
+    }
+}
 
 @Composable
 internal fun QuietHours() {

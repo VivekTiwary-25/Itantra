@@ -1,5 +1,6 @@
 package com.chmod777.itantra.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -72,6 +74,8 @@ object AlertCenter {
     @Volatile private var toneOn = false
     @Volatile private var lastToneMs = -1_000_000L
     private var sosCardWanted = false
+    /** The card of this alarm also fills the screen. */
+    private var sosFullScreen = false
 
     /** What the user is looking at right now, set by the screens and null in the background. */
     var onScreen: OnScreen? = null
@@ -98,6 +102,7 @@ object AlertCenter {
         started = true
         app = context.applicationContext
         player = SoundPlayer(app)
+        SosFlash.cleanUp(app)
         settings = AlertSettings(app)
         read = ReadMarks(app)
         CaptureSession.attach(app)
@@ -159,6 +164,21 @@ object AlertCenter {
         showSosCard(sos.incomingOffers.value)
     }
 
+    val sosAlarmRunning: Boolean get() = desk.sosRules.alarmRunning
+
+    /** Somebody is looking at it, so the sound and the card are enough. */
+    private fun phoneInUse() = app.getSystemService(PowerManager::class.java).isInteractive && !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /** The first ring of an alarm on a phone that is locked or dark: over the whole screen, and with light. */
+    private fun lightUp(sound: Sound) {
+        if (!sound.light || phoneInUse()) return
+        if (settings.flashForSos) SosFlash.start(app, sound.lastsMs ?: return)
+        // Android opens the page only for a card that is new.
+        notifications().cancel(SOS_ID)
+        sosFullScreen = true
+        showSosCard(NetworkingRuntime.sos.incomingOffers.value)
+    }
+
     /** One card for everybody who still needs someone, however many they are. */
     private fun showSosCard(all: List<IncomingSos>) {
         val needing = all.filter { it.phase == IncomingSos.Phase.OFFERED && it.needsSomeone }
@@ -166,6 +186,7 @@ object AlertCenter {
             desk.onNoSosLeft()
             notifications().cancel(SOS_ID)
             sosCardWanted = false
+            sosFullScreen = false
             step()
             return
         }
@@ -186,12 +207,14 @@ object AlertCenter {
                 .addAction(0, "Mute all SOS for 1 hour", action(ACTION_MUTE_SOS))
                 // With several people on one card it would not be clear who is meant.
                 .apply { needing.singleOrNull()?.let { addAction(0, "Block", action(ACTION_BLOCK_SOS, it.sosIdHex)) } }
+                .apply { if (sosFullScreen) setFullScreenIntent(PendingIntent.getActivity(app, 0, Intent(app, SosAlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE), true) }
                 .build(),
         )
     }
 
     fun onSosSeen() {
         sosCardWanted = false
+        sosFullScreen = false
         desk.onSosListSeen()
         notifications().cancel(SOS_ID)
         step()
@@ -501,6 +524,8 @@ object AlertCenter {
 
     private fun startSound(sound: Sound) {
         toneOn = sound.tone != Tone.SPEECH
+        // Whatever is wrong with the light or the screen, the alarm rings.
+        runCatching { lightUp(sound) }.onFailure { NetworkingRuntime.metrics.record("sos_light", mapOf("state" to "failed", "cause" to it.javaClass.simpleName)) }
         NetworkingRuntime.metrics.record("sound_start", mapOf("tone" to sound.tone.name, "kind" to sound.kind.name))
         if (sound.tone != Tone.SPEECH) {
             player.start(sound.tone) { ended(sound.id) }
@@ -520,6 +545,7 @@ object AlertCenter {
     }
 
     private fun stopSound() {
+        SosFlash.stop()
         NetworkingRuntime.metrics.record("sound_stop", emptyMap())
         quiet()
         player.stop()
@@ -534,6 +560,7 @@ object AlertCenter {
     }
 
     private fun ended(id: String) {
+        SosFlash.stop()
         quiet()
         desk.finished(id)
         main.launch { step() }

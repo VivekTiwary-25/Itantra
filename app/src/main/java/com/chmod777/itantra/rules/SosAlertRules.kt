@@ -164,6 +164,11 @@ class SosAlertRules(private val config: PlanConfig) {
         unprovenWaiting = false
     }
 
+    /** An alarm that nobody has answered is under way. */
+    val alarmRunning: Boolean get() = cycleStart != null
+    /** Not one of its repeats. */
+    val firstRing: Boolean get() = ringsInCycle == 1
+
     /** The user has looked at the list. */
     fun onSeen() = stopCycle()
 

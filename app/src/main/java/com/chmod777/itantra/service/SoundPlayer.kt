@@ -7,17 +7,19 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.VolumeShaper
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import com.chmod777.itantra.R
 import com.chmod777.itantra.rules.AlarmVolume
 import com.chmod777.itantra.rules.Buzz
 import com.chmod777.itantra.rules.Tone
 
-/** Plays one tone at a time with the phone's own sounds. Speech is played elsewhere. */
+/** Plays one tone at a time: iTantra's own alarm for an SOS, and the phone's own sounds for the rest. Speech is played elsewhere. */
 class SoundPlayer(context: Context) {
     private val app = context.applicationContext
     private val audio = app.getSystemService(AudioManager::class.java)
@@ -49,7 +51,8 @@ class SoundPlayer(context: Context) {
         }
         val attributes = AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
         // A phone without an alarm sound of its own still has another one.
-        val sources = listOf(type, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION).distinct()
+        val own = if (tone == Tone.ALARM) listOf(Uri.parse("android.resource://${app.packageName}/${R.raw.sos_alarm}")) else emptyList()
+        val sources = own + listOf(type, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION).distinct()
             .mapNotNull { RingtoneManager.getActualDefaultRingtoneUri(app, it) ?: RingtoneManager.getDefaultUri(it) }
         for (source in sources) {
             val next = MediaPlayer()
