@@ -124,6 +124,7 @@ class BleLinkManager(
     @Volatile private var longRange = false
     @Volatile private var longScanTriedMs: Long? = null
     @Volatile private var longSignalTriedMs = 0L
+    @Volatile private var highPower = false
     private val server = BleGattServer(context, scope, config, clock, metrics, { localShortId }) { link ->
         register(link, link.deviceAddress)
     }
@@ -190,6 +191,13 @@ class BleLinkManager(
         }
     }
 
+    /** How far away this phone can be found. A connection that is open already does not get stronger by it. */
+    fun setHighPower(on: Boolean) {
+        if (on == highPower) return
+        highPower = on
+        if (advertised != null) startAdvertising()
+    }
+
     fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
         wanted = connectTo
         kept = keep
@@ -232,7 +240,7 @@ class BleLinkManager(
         advertised = payload
         // A phone has room for only a few signals. The normal one always gets its place first.
         longAdvertiser.stop()
-        advertiser.start(payload, pace.signal, doorOpen, ::onSignalStatus)
+        advertiser.start(payload, pace.signal, doorOpen, highPower, ::onSignalStatus)
     }
 
     private fun onSignalStatus(status: BleAdvertiser.Status) {
@@ -244,7 +252,7 @@ class BleLinkManager(
         val payload = advertised ?: return
         if (!longRange || advertiser.status != BleAdvertiser.Status.Advertising) return
         longSignalTriedMs = clock.elapsedMs()
-        longAdvertiser.start(payload, pace.signal, doorOpen)
+        longAdvertiser.start(payload, pace.signal, doorOpen, highPower)
     }
 
     /** Once, and again after a failure. Android allows an app few scan starts, and the normal one goes first. */

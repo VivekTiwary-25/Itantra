@@ -36,8 +36,16 @@ internal fun ExperimentalScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             color = Ink.muted, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 14.dp)
         )
         LongRangeSwitch()
+        Spacer(Modifier.height(8.dp))
+        HighPowerSwitch()
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun HighPowerSwitch() {
+    val on by Experiments.highPower.on.collectAsState()
+    SwitchRow("High power", "Others may find this phone from further away. Uses more battery. It does not make an open connection stronger.", on, onChange = Experiments.highPower::set)
 }
 
 @Composable

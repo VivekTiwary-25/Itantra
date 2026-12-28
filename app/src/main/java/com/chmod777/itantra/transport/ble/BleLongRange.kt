@@ -35,7 +35,7 @@ class LongRangeAdvertiser(private val context: Context, private val metrics: Met
     private var callback: AdvertisingSetCallback? = null
 
     @Synchronized
-    fun start(payload: AdvertisementPayload, pace: Pace, connectable: Boolean) {
+    fun start(payload: AdvertisementPayload, pace: Pace, connectable: Boolean, highPower: Boolean) {
         stop()
         val advertiser = context.getSystemService(BluetoothManager::class.java)?.adapter?.bluetoothLeAdvertiser ?: return
         val cb = object : AdvertisingSetCallback() {
@@ -56,7 +56,7 @@ class LongRangeAdvertiser(private val context: Context, private val metrics: Met
                         Pace.SLOW -> AdvertisingSetParameters.INTERVAL_HIGH // every second
                     },
                 )
-                .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
+                .setTxPowerLevel(if (highPower) AdvertisingSetParameters.TX_POWER_HIGH else AdvertisingSetParameters.TX_POWER_MEDIUM)
                 .build()
             val data = AdvertiseData.Builder().setIncludeDeviceName(false).setIncludeTxPowerLevel(false)
                 .addServiceData(ParcelUuid(GattProfile.SERVICE_UUID), payload.encode()).build()

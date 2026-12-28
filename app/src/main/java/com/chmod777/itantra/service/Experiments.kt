@@ -26,7 +26,10 @@ object Experiments {
     /** Bluetooth's Coded PHY, beside the normal way of sending. */
     val longRange = Experiment("long_range", normally = false)
 
-    val all: List<Experiment> = listOf(longRange)
+    /** The signal by which this phone is found, sent with more power. */
+    val highPower = Experiment("high_power", normally = false)
+
+    val all: List<Experiment> = listOf(longRange, highPower)
 
     private var prefs: android.content.SharedPreferences? = null
 

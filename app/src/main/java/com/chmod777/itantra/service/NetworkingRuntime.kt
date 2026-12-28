@@ -111,6 +111,8 @@ class RadioSession(
         core.start()
         tellNearbyPhones()
         ble.setLongRange(Experiments.longRange.on.value)
+        ble.setHighPower(Experiments.highPower.on.value)
+        scope.launch { Experiments.highPower.on.collect { ble.setHighPower(it) } }
         ble.start()
         rfcomm.listen()
         scope.launch { sos.signal.collect { tellNearbyPhones() } }
