@@ -522,6 +522,91 @@ class PeopleManagerTest {
     @Test
     fun `nor one who left because of a block`() = leavesAfterArriving(block = true)
 
+    /** Pest has an SOS, Asha is marked as arrived and is then out of reach. */
+    private suspend fun arrived(w: SosWorld, asha: SosWorld.Phone, pest: SosWorld.Phone): String {
+        pest.sos.startSos(null, "en")
+        w.run(5)
+        val id = asha.list.single().sosIdHex
+        asha.sos.accept(id)
+        w.run(3)
+        pest.sos.markHelperHere()
+        w.run(2)
+        asha.walkAway(pest)
+        w.run(2)
+        return id
+    }
+
+    @Test
+    fun `leaving someone who is out of reach keeps nothing busy`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        val id = arrived(w, asha, pest)
+        asha.sos.cannotGo(id)
+        w.run(30)
+        assertEquals("nobody to look for", emptySet<String>(), asha.wanted)
+        asha.restart()
+        val ravi = w.phone("Ravi")
+        ravi.sos.startSos(null, "en")
+        w.run(5)
+        repeat(5) { w.unlink(asha, ravi); w.run(20) }
+        w.unlink(asha, ravi)
+        w.run(5)
+        assertEquals("a stranger's SOS has been asked often enough", emptySet<String>(), asha.wanted)
+        asha.comeBack(pest)
+        w.run(60)
+        assertNull("and it is still told", pest.mine!!.helper)
+    }
+
+    @Test
+    fun `leaving in the last moment of a connection is said again`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        pest.sos.startSos(null, "en")
+        w.run(5)
+        val id = asha.list.single().sosIdHex
+        asha.sos.accept(id)
+        w.run(3)
+        pest.sos.markHelperHere()
+        w.run(2)
+        asha.losesFrames = true
+        asha.sos.cannotGo(id)
+        w.run(2)
+        asha.walkAway(pest)
+        asha.losesFrames = false
+        asha.restart()
+        asha.comeBack(pest)
+        w.run(60)
+        assertNull(pest.mine!!.helper)
+    }
+
+    @Test
+    fun `whoever left out of reach and changes their mind is the helper again`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        val id = arrived(w, asha, pest)
+        asha.sos.cannotGo(id)
+        asha.restart()
+        w.run(2)
+        asha.sos.accept(id)
+        asha.comeBack(pest)
+        w.run(30)
+        assertNotNull(pest.mine!!.helper)
+        assertEquals("both see the same", "ACTIVE", asha.list.single { it.isOpen }.phase.name)
+    }
+
+    @Test
+    fun `an SOS hidden without a tag tells later too that its helper left`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest").also { it.phoneId = null; it.restart() }
+        val id = arrived(w, asha, pest)
+        asha.sos.hideBlocked(id)
+        asha.restart()
+        asha.comeBack(pest)
+        w.run(60)
+        assertNull(pest.mine!!.helper)
+        assertEquals("and it stays hidden", emptyList<Any>(), asha.list.filter { it.isOpen })
+    }
+
     @Test
     fun `two contacts on one phone both come back when the block is undone`() = world { w ->
         val asha = w.phone("Asha")

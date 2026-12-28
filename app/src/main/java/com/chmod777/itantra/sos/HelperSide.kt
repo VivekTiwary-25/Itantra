@@ -78,6 +78,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val visible get() = waitForTagUntilMs == null && !blocked && !hidden
         /** This phone's user left, and the other phone could not be told yet. The secret proves later who is speaking. */
         val owesLeaving get() = phase == Phase.DECLINED && secret != null
+        /** When that was said last. It counts only if the connection lives on for a while. */
+        var saidLeavingAtMs: Long? = null
+        /** Phones that were asked whether they are the one. After a few times without an answer they are not. */
+        val askedToLeave = HashMap<String, Int>()
         val onTheWay get() = phase == Phase.ACCEPTED_WAITING || (phase == Phase.ACTIVE && !arrived)
     }
 
@@ -104,7 +108,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
                 e.words = sos.words
                 e.stored = true
                 e.hidden = sos.phase == HIDDEN
-                e.phase = if (e.hidden) (if (sos.endedWallMs == null) Phase.LOST else Phase.ENDED) else Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
+                e.phase = if (e.hidden) (if (sos.endedWallMs != null) Phase.ENDED else if (sos.resumeSecret != null) Phase.DECLINED else Phase.LOST) else Phase.entries.firstOrNull { it.name == sos.phase } ?: Phase.LOST
                 e.arrived = sos.arrived
                 e.secret = sos.resumeSecret
                 e.endedWallMs = sos.endedWallMs
@@ -134,7 +138,8 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         if (e.phase == Phase.ACTIVE || e.phase == Phase.ACCEPTED_WAITING) return AcceptResult.ACCEPTED
         if (!e.isOpen) return AcceptResult.NOT_POSSIBLE
         if (entries.values.any { it.onTheWay }) return AcceptResult.ALREADY_GOING_TO_SOMEONE
-        val secret = Primitives.randomBytes(SosAcceptFrame.SECRET_BYTES)
+        // The other phone may still take this one for its helper. The old secret is what it knows it by.
+        val secret = e.secret?.takeIf { e.owesLeaving && e.saidLeavingAtMs == null } ?: Primitives.randomBytes(SosAcceptFrame.SECRET_BYTES)
         e.phase = Phase.ACCEPTED_WAITING
         e.acceptedAtMs = s.now
         e.couldNotReach = false
@@ -166,12 +171,13 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val secret = e.secret
         stopHelping(e, Phase.DECLINED)
         e.secret = secret
+        e.askedToLeave.clear()
         sayLeaving(e)
     }
 
     /** Until the other phone knows, it may go on showing a helper who is not there, and ask nobody else. */
     private fun sayLeaving(e: Entry) {
-        if (s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_END, e.id))) e.secret = null
+        e.saidLeavingAtMs = if (s.post(e.sessionKey, SosSimpleFrame(FrameType.SOS_END, e.id))) s.now else null
     }
 
     fun stillGoing(hex: String) {
@@ -244,6 +250,10 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             if (phone != null || e.sessionKey in linked) e.lastHeardMs = now
             // The signal is a hint for people who are not in contact. A real connection says more.
             if (phone != null && phone.sosOpen && e.sessionKey !in linked && !e.onTheWay && e.phase != Phase.ACTIVE) setHint(e, phone.help)
+            if (e.owesLeaving && e.saidLeavingAtMs.let { it != null && now - it >= SURELY_SENT_MS }) {
+                e.secret = null
+                save(e)
+            }
             if (e.phase == Phase.ACCEPTED_WAITING && now - e.acceptedAtMs >= s.plan.acceptReachMs) {
                 stopHelping(e, Phase.OFFERED)
                 e.couldNotReach = true
@@ -267,15 +277,20 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         val sessions = s.radio.sessions()
         val linkedKeys = sessions.map { it.peerSessionKey }.toSet()
         val linkedIds = sessions.map { it.signalIdHex }.toSet()
-        val going = entries.values.filter { (it.onTheWay || it.phase == Phase.ACTIVE || it.owesLeaving) && it.sessionKey !in linkedKeys }
+        val going = entries.values.filter { (it.onTheWay || it.phase == Phase.ACTIVE) && it.sessionKey !in linkedKeys }
         val heard = s.radio.nearby().associateBy { it.shortIdHex }
         // After a restart the other phone has a new short ID, so any phone with an open SOS may be the one.
         val maybe = if (going.all { it.shortId in heard }) emptyList() else heard.values.filter { it.sosOpen }.map { it.shortIdHex }
+        // Nothing depends on it at once, so only phones that are near, and not for ever: this keeps live calls waiting.
+        val leaving = entries.values.filter { it.owesLeaving && it.sessionKey !in linkedKeys }.flatMap { e ->
+            (e.shortId?.takeIf { it in heard }?.let(::listOf) ?: heard.values.filter { it.sosOpen }.map { it.shortIdHex })
+                .filter { (e.askedToLeave[it] ?: 0) < MAX_ASKED_TO_LEAVE }
+        }
         // It no longer signals an SOS. Ask it directly, one at a time, before believing that.
         val over = entries.values.firstOrNull { e -> e.isOpen && e.sessionKey !in linkedKeys && e.shortId?.let { heard[it]?.sosOpen == false } == true }
         // Only a signal says that someone is helping there. A first responder's alarm goes on until that is known for sure.
         val unsure = entries.values.firstOrNull { e -> receiving() == SosReceiving.FIRST_RESPONDER && e.phase == Phase.OFFERED && e.hint != null && e.sessionKey !in linkedKeys && e.shortId in heard }
-        return (going.mapNotNull { it.shortId } + maybe + listOfNotNull(over?.shortId, unsure?.shortId)).toSet() - linkedIds
+        return (going.mapNotNull { it.shortId } + maybe + leaving + listOfNotNull(over?.shortId, unsure?.shortId)).toSet() - linkedIds
     }
 
     /** An open SOS that is known from there, or that its signal tells of although nothing came of it yet. */
@@ -289,16 +304,14 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
             if (e.sessionKey == handle.peerSessionKey) {
                 e.shortId = handle.signalIdHex
                 sendGoing(e)
-                if (e.owesLeaving) {
-                    sayLeaving(e)
-                    save(e)
-                }
+                if (e.owesLeaving) sayLeaving(e)
                 val secret = e.secret
                 if (e.phase == Phase.ACCEPTED_WAITING && secret != null) s.post(e.sessionKey, SosAcceptFrame(e.id, secret))
                 else s.post(e.sessionKey, SosSyncFrame(e.id, e.expected))
                 // The answer may have been lost with the last connection.
                 if (e.personKey == null) askForTag(e, handle)
-            } else if ((e.phase == Phase.ACTIVE || e.owesLeaving) && s.session(e.sessionKey) == null) {
+            } else if (e.secret != null && s.session(e.sessionKey) == null) {
+                if (e.owesLeaving) e.askedToLeave.merge(handle.signalIdHex, 1, Int::plus)
                 e.secret?.let { s.post(handle.peerSessionKey, SosResumeFrame(e.id, SosResumeFrame.proof(true, e.id, it, handle.handshakeHash))) }
             }
         }
@@ -316,6 +329,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         entries.values.filter { it.sessionKey == handle.peerSessionKey }.forEach {
             it.code = null
             if (s.now - it.saidGoingAtMs < SURELY_SENT_MS) it.goingUnsent = true
+            it.saidLeavingAtMs = null
         }
         publish()
     }
@@ -333,14 +347,11 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         }
         if (e != null && frame is SosResumeFrame) {
             val secret = e.secret ?: return
-            if ((e.phase == Phase.ACTIVE || e.owesLeaving) && MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(false, e.id, secret, handle.handshakeHash))) {
+            if (MessageDigest.isEqual(frame.proof, SosResumeFrame.proof(false, e.id, secret, handle.handshakeHash))) {
                 e.sessionKey = key
                 e.shortId = handle.signalIdHex
                 sendGoing(e)
-                if (e.owesLeaving) {
-                    sayLeaving(e)
-                    save(e)
-                }
+                if (e.owesLeaving) sayLeaving(e)
             }
             return
         }
@@ -589,6 +600,7 @@ internal class HelperSide(private val s: SosShared, config: ProtocolConfig, priv
         /** A connection that ends this soon after something was sent may have lost it. */
         const val SURELY_SENT_MS = 10_000L
         const val MAX_QUESTIONS = 20
+        const val MAX_ASKED_TO_LEAVE = 3
         const val MAX_BLOCKED = 50
         /** Instead of a phase, on disk. */
         const val HIDDEN = "HIDDEN"
