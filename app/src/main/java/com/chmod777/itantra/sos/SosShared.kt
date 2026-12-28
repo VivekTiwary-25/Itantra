@@ -20,6 +20,7 @@ interface SosPeople {
     /** This phone's key for block tags, proven for one connection, or null when blocking is not in use. */
     fun keyFor(channel: ByteArray): BlockTags.Key?
     fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray): ByteArray?
+    /** Blocked for SOS, and not only for messages. */
     fun isBlocked(tagHex: String): Boolean
     /** The app at the other end showed a good pass. It says nothing about the person. */
     fun isRealApp(sessionKey: String): Boolean

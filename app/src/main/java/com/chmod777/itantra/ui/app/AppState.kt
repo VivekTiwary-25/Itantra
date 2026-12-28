@@ -430,8 +430,8 @@ internal class AppState(
         refreshContacts()
     }
 
-    fun blockContact(contact: TrustedContact) {
-        NetworkingRuntime.blockContact(contact.nodeId.toHex())
+    fun blockContact(contact: TrustedContact, alsoSos: Boolean) {
+        NetworkingRuntime.blockContact(contact.nodeId.toHex(), alsoSos)
         if (selectedRecipientHex == contact.nodeId.toHex()) selectedRecipientHex = null
         refreshContacts()
     }

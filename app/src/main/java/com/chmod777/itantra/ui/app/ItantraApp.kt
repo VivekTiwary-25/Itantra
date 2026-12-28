@@ -534,7 +534,7 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         },
                         onCall = { callLive(route.nodeIdHex) },
                         onSounds = { push(Route.ContactSounds(route.nodeIdHex)) },
-                        onBlock = { state.blockContact(contact) },
+                        onBlock = { alsoSos -> state.blockContact(contact, alsoSos) },
                         onDelete = { state.removeContact(contact) },
                         onBack = ::pop,
                         modifier = modifier
@@ -791,6 +791,10 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                         NetworkingRuntime.unblock(it.id)
                         blocked = NetworkingRuntime.database.blocked()
                         state.refreshContacts()
+                    },
+                    onSos = { person, on ->
+                        NetworkingRuntime.setBlocksSos(person.id, on)
+                        blocked = NetworkingRuntime.database.blocked()
                     },
                     onBack = ::pop,
                     modifier = modifier

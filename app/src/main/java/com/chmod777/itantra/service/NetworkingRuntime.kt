@@ -340,7 +340,7 @@ object NetworkingRuntime {
     private fun forSos(tags: BlockTags) = object : SosPeople {
         override fun keyFor(channel: ByteArray) = tags.keyFor(channel)
         override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray) = tags.tagFor(receiver, signature, channel)
-        override fun isBlocked(tagHex: String) = database.isBlocked(tagHex)
+        override fun isBlocked(tagHex: String) = database.blocksSos(tagHex)
         override fun isRealApp(sessionKey: String) = sessionKey in people.realAppSessions.value
     }
 
@@ -354,9 +354,14 @@ object NetworkingRuntime {
         return true
     }
 
-    fun blockContact(nodeIdHex: String) {
+    fun blockContact(nodeIdHex: String, alsoSos: Boolean = true) {
         AlertCenter.onPersonGone(nodeIdHex)
-        people.blockContact(nodeIdHex)
+        people.blockContact(nodeIdHex, alsoSos)
+        sos.onBlocksChanged()
+    }
+
+    fun setBlocksSos(id: String, on: Boolean) {
+        database.setBlocksSos(id, on)
         sos.onBlocksChanged()
     }
 

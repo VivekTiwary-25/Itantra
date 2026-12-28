@@ -373,6 +373,28 @@ class PeopleManagerTest {
     }
 
     @Test
+    fun `with the SOS switch off only messages are blocked, and it can be changed at any time`() = world { w ->
+        val asha = w.phone("Asha")
+        val pest = w.phone("Pest")
+        val tag = tagOf(pest, asha)
+        asha.blocks.block(BlockedPerson("x", "Pest", tag, null, wasContact = false, 0, sos = false))
+        assertTrue(asha.blocks.isBlocked(tag))
+        pest.sos.startSos(null, "en")
+        w.run(3)
+        assertEquals(1, asha.list.size)
+        asha.sos.accept(asha.list.single().sosIdHex)
+        w.run(3)
+        assertTrue(pest.mine!!.someoneIsComing)
+        pest.people.ask(asha.shortId)
+        w.run(2)
+        assertEquals("still no messages", emptyList<PersonRequest>(), asha.people.requests.value)
+        asha.blocks.setBlocksSos("x", true)
+        asha.sos.onBlocksChanged()
+        w.run(1)
+        assertEquals(emptyList<Any>(), asha.list)
+    }
+
+    @Test
     fun `the blocked person is not told and their SOS goes on to others`() = world { w ->
         val pest = w.phone("Pest")
         val asha = w.phone("Asha")

@@ -148,7 +148,7 @@ class SosWorld(
             } else object : SosPeople {
                 override fun keyFor(channel: ByteArray) = tags.keyFor(channel)
                 override fun tagFor(receiver: ByteArray, signature: ByteArray, channel: ByteArray) = tags.tagFor(receiver, signature, channel)
-                override fun isBlocked(tagHex: String) = blocks.isBlocked(tagHex)
+                override fun isBlocked(tagHex: String) = blocks.blocksSos(tagHex)
                 override fun isRealApp(sessionKey: String) = sessionKey in people.realAppSessions.value
             }
             sos = SosManager(scope, clock, config, MetricsSink.NONE, this, store, plan, forSos).also { it.receiving = receiving }

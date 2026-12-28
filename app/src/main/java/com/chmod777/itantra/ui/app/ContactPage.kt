@@ -89,7 +89,7 @@ internal fun ContactPage(
     onMessage: () -> Unit,
     onCall: () -> Unit,
     onSounds: () -> Unit,
-    onBlock: () -> Unit,
+    onBlock: (alsoSos: Boolean) -> Unit,
     onDelete: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -135,7 +135,7 @@ internal fun ContactPage(
             Line()
             LinkRow("Sound", soundsInWords(sounds), onSounds)
             Line()
-            DangerRow("Block", "No messages and no SOS from them. You can undo it.") { asking = Ask.BLOCK }
+            DangerRow("Block", "No messages from them, and no SOS if you like. You can undo it.") { asking = Ask.BLOCK }
             Line()
             DangerRow("Delete", "They leave your contacts.") { asking = Ask.DELETE }
             Spacer(Modifier.height(24.dp))
@@ -143,7 +143,13 @@ internal fun ContactPage(
     }
     when (asking) {
         Ask.NOTHING -> Unit
-        Ask.BLOCK -> BlockDialog(contact.localName, onBlock = { asking = Ask.NOTHING; onBlock() }, onKeep = { asking = Ask.NOTHING })
+        Ask.BLOCK -> {
+            var alsoSos by remember { mutableStateOf(true) }
+            BlockDialog(contact.localName, onBlock = { asking = Ask.NOTHING; onBlock(alsoSos) }, onKeep = { asking = Ask.NOTHING }) {
+                Spacer(Modifier.height(14.dp))
+                AlsoBlockSos(alsoSos) { alsoSos = it }
+            }
+        }
         Ask.DELETE -> AlertDialog(
             onDismissRequest = { asking = Ask.NOTHING },
             containerColor = Ink.surfaceRaised,

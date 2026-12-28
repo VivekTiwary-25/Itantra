@@ -61,6 +61,14 @@ class PeopleStoreInstrumentedTest {
             assertTrue(back.wasContact)
             assertArrayEquals(asha.nodeId, back.contact!!.nodeId)
             assertEquals(TrustMethod.QR_VERIFIED, back.contact!!.trustMethod)
+            assertTrue(back.sos && stranger.sos && db.blocksSos("aa"))
+            db.setBlocksSos("1", false)
+            assertFalse(db.blocksSos("aa"))
+            assertTrue(db.isBlocked("aa"))
+            assertTrue(db.blocksSos("bb"))
+        }
+        open().use { db ->
+            assertFalse(db.blocked().first { it.id == "1" }.sos)
             db.unblock("1")
             assertFalse(db.isBlocked("aa"))
         }
@@ -83,6 +91,23 @@ class PeopleStoreInstrumentedTest {
             assertNull(db.all().single().blockTagHex)
             assertTrue(db.blocked().isEmpty())
             assertTrue(db.load().isEmpty())
+        }
+    }
+
+    /** Version 1.2: its blocks had no switch, and blocked SOS too. */
+    @Test
+    fun peopleWhoWereBlockedBeforeStayBlockedForSos() {
+        open().use { it.block(BlockedPerson("1", "Asha", "aa", person("Asha"), wasContact = true, 10)) }
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+            db.execSQL("CREATE TABLE old AS SELECT id,label,tag,was_contact,since,node_id,local_name,signing_pk,encryption_pk,fingerprint,key_epoch,trust_method,created_at,block_tag,real_app FROM blocks")
+            db.execSQL("DROP TABLE blocks")
+            db.execSQL("ALTER TABLE old RENAME TO blocks")
+            db.version = 3
+        }
+        open().use { db ->
+            assertTrue(db.blocked().single().sos)
+            assertTrue(db.blocksSos("aa"))
+            assertEquals("Asha", db.blocked().single().contact!!.localName)
         }
     }
 

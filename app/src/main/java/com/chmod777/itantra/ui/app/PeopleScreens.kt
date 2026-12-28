@@ -268,7 +268,7 @@ internal fun NameDialog(title: String, current: String, onDone: (String) -> Unit
 
 /** Everyone who is blocked, and what a block can and cannot do. */
 @Composable
-internal fun BlockedScreen(blocked: List<BlockedPerson>, onUnblock: (BlockedPerson) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) =
+internal fun BlockedScreen(blocked: List<BlockedPerson>, onUnblock: (BlockedPerson) -> Unit, onSos: (BlockedPerson, Boolean) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) =
     Column(modifier.fillMaxSize().background(Ink.night).statusBarsPadding().navigationBarsPadding()) {
         TopBar(title = "Blocked people", onBack = onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
@@ -288,24 +288,38 @@ internal fun BlockedScreen(blocked: List<BlockedPerson>, onUnblock: (BlockedPers
                     }
                     TextButton(onClick = { onUnblock(person) }) { Text("UNBLOCK", color = Ink.gold, fontWeight = FontWeight.SemiBold) }
                 }
+                AlsoBlockSos(person.sos) { onSos(person, it) }
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 
 internal const val BLOCK_LIMITS =
-    "You get no messages and no SOS from them, and they are not told. Their SOS still reaches other people. " +
+    "You get no messages from them, and they are not told. Their SOS still reaches other people. " +
         "A block holds when they restart their phone, clear the app or install it again. " +
         "It does not hold after a factory reset, or against a changed copy of the app."
 
 @Composable
-internal fun BlockDialog(name: String, onBlock: () -> Unit, onKeep: () -> Unit) = AlertDialog(
+internal fun BlockDialog(name: String, onBlock: () -> Unit, onKeep: () -> Unit, more: @Composable () -> Unit = {}) = AlertDialog(
     onDismissRequest = onKeep,
     containerColor = Ink.surfaceRaised,
     title = { Text("Block $name?", color = Ink.text) },
-    text = { Text("$BLOCK_LIMITS You can undo it under Blocked people.", color = Ink.body, fontSize = 15.sp, lineHeight = 21.sp) },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("$BLOCK_LIMITS You can undo it under Blocked people.", color = Ink.body, fontSize = 15.sp, lineHeight = 21.sp)
+            more()
+        }
+    },
     confirmButton = { TextButton(onClick = onBlock) { Text("Block", color = Ink.sosLight) } },
     dismissButton = { TextButton(onClick = onKeep) { Text("Cancel", color = Ink.text) } }
 )
+
+@Composable
+internal fun AlsoBlockSos(on: Boolean, onChange: (Boolean) -> Unit) =
+    SwitchRow(
+        "Also block SOS", if (on) "You do not get their SOS. Your own SOS can still reach them." else "SOS works both ways. Messages stay blocked.",
+        on, onChange = onChange
+    )
 
 /** The one silent line about strangers. */
 @Composable

@@ -580,7 +580,10 @@ internal fun IncomingSosScreen(
                 blocking = null
             },
             onKeep = { blocking = null }
-        )
+        ) {
+            Spacer(Modifier.height(10.dp))
+            Text("You do not get their SOS any more either. You can change that there too.", color = Ink.body, fontSize = 15.sp, lineHeight = 21.sp)
+        }
     }
 }
 

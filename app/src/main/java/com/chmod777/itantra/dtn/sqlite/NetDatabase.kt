@@ -101,13 +101,15 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             }
             createBlocks(db)
         }
+        // Whoever is blocked already is blocked for SOS too, as before.
+        if (oldVersion == 3) db.execSQL("ALTER TABLE blocks ADD COLUMN sos INTEGER NOT NULL DEFAULT 1")
     }
 
     /** The contact's own columns are empty for somebody known only by the tag of their phone. */
     private fun createBlocks(db: SQLiteDatabase) = db.execSQL(
         """CREATE TABLE blocks (id TEXT PRIMARY KEY, label TEXT NOT NULL, tag TEXT, was_contact INTEGER NOT NULL, since INTEGER NOT NULL,
            node_id TEXT, local_name TEXT, signing_pk BLOB, encryption_pk BLOB, fingerprint TEXT, key_epoch INTEGER, trust_method TEXT,
-           created_at INTEGER, block_tag TEXT, real_app INTEGER)""",
+           created_at INTEGER, block_tag TEXT, real_app INTEGER, sos INTEGER NOT NULL DEFAULT 1)""",
     )
 
     private fun createSosTables(db: SQLiteDatabase) {
@@ -183,12 +185,20 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         generateSequence {
             if (!c.moveToNext()) null else BlockedPerson(
                 c.str("id"), c.str("label"), c.strOrNull("tag"), if (c.strOrNull("node_id") == null) null else contact(c), c.int("was_contact") != 0, c.long("since"),
+                sos = c.int("sos") != 0,
             )
         }.toList()
     }
 
     override fun isBlocked(tagHex: String): Boolean =
         db.rawQuery("SELECT 1 FROM blocks WHERE tag=? LIMIT 1", arrayOf(tagHex)).use { it.moveToFirst() }
+
+    override fun blocksSos(tagHex: String): Boolean =
+        db.rawQuery("SELECT 1 FROM blocks WHERE tag=? AND sos=1 LIMIT 1", arrayOf(tagHex)).use { it.moveToFirst() }
+
+    override fun setBlocksSos(id: String, on: Boolean) {
+        db.update("blocks", ContentValues().apply { put("sos", on) }, "id=?", arrayOf(id))
+    }
 
     override fun block(person: BlockedPerson) {
         val values = person.contact?.let(::contactValues) ?: ContentValues()
@@ -197,6 +207,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         values.put("tag", person.tagHex)
         values.put("was_contact", person.wasContact)
         values.put("since", person.sinceWallMs)
+        values.put("sos", person.sos)
         db.insertWithOnConflict("blocks", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -540,7 +551,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
 
     companion object {
         const val NAME = "itantra_net.db"
-        const val VERSION = 3
+        const val VERSION = 4
 
         private fun hexBytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         private fun Cursor.str(column: String): String = getString(getColumnIndexOrThrow(column))
