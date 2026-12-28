@@ -215,7 +215,8 @@ class NetworkingCore(
                         LinkHealth.Step.ASK -> {
                             val id = Primitives.randomBytes(ProbeFrame.PROBE_ID_BYTES)
                             question = id
-                            metrics.record("link_check", mapOf("link" to handle.linkId, "question" to health.asked + 1, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))
+                            health.onAsking()
+                            metrics.record("link_check", mapOf("link" to handle.linkId, "question" to health.asked, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))
                             secure.send(ProbeFrame(id, hopsRemaining = 0, hopsTraversed = 0, echoPayload = false, payload = ByteArray(0)).encode())
                             clock.elapsedMs().let { health.onAsked(it, it - now, longRange = secure.link.phy == LinkPhy.LONG) }
                         }

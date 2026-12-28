@@ -48,6 +48,8 @@ class InMemoryPeerLink private constructor(
     @Volatile var intoTheVoid = false
     /** How long the radio needs for one frame. */
     var msPerFrame = 0L
+    /** The frame is there, but the sender hears of it only later. */
+    var reportsSentAfterMs = 0L
     val fragmentsSent = AtomicInteger()
     var rejectedFragments = 0
         private set
@@ -65,6 +67,7 @@ class InMemoryPeerLink private constructor(
             val delivered = tamper?.invoke(fragment) ?: if (tamper == null) fragment else null
             if (delivered != null) remote.receiveFragment(delivered)
         }
+        if (reportsSentAfterMs > 0) delay(reportsSentAfterMs)
     }
 
     private fun receiveFragment(bytes: ByteArray) {

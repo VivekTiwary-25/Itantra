@@ -23,6 +23,7 @@ class LinkHealthTest {
                 Step.ASK -> {
                     questions++
                     now += sendingMs
+                    health.onAsking()
                     health.onAsked(now, sendingMs)
                     if (answerAfterS != null) answerAt = now + answerAfterS * 1_000L
                 }
@@ -64,7 +65,7 @@ class LinkHealthTest {
         for (second in 1..60) {
             now += 1_000
             when (health.tick(now, heard, mustWork = true)) {
-                Step.ASK -> health.onAsked(now, 40)
+                Step.ASK -> { health.onAsking(); health.onAsked(now, 40) }
                 Step.END -> { ended = second; break }
                 Step.NOTHING -> Unit
             }
@@ -89,7 +90,7 @@ class LinkHealthTest {
         repeat(12) {
             now += 1_000
             heard = now
-            if (health.tick(now, heard) == Step.ASK) health.onAsked(now, 40)
+            if (health.tick(now, heard) == Step.ASK) { health.onAsking(); health.onAsked(now, 40) }
         }
         assertEquals(1, health.asked)
     }
@@ -102,7 +103,7 @@ class LinkHealthTest {
             now += 1_000
             heard = now
             when (health.tick(now, heard)) {
-                Step.ASK -> health.onAsked(now, 40)
+                Step.ASK -> { health.onAsking(); health.onAsked(now, 40) }
                 Step.END -> ended = true
                 Step.NOTHING -> Unit
             }

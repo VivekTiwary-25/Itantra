@@ -166,7 +166,7 @@ class LongRangeTest {
             val health = LinkHealth(limits, 0)
             health.onSent(urgent = true)
             for (second in 1..200) when (health.tick(second * 1_000L, 0)) {
-                LinkHealth.Step.ASK -> health.onAsked(second * 1_000L, 40, longRange)
+                LinkHealth.Step.ASK -> { health.onAsking(); health.onAsked(second * 1_000L, 40, longRange) }
                 LinkHealth.Step.END -> return second
                 LinkHealth.Step.NOTHING -> Unit
             }

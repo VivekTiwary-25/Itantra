@@ -51,6 +51,11 @@ class OneWayLinkTest {
     }
 
     private inner class Phone(name: String, val id: ByteArray, config: ProtocolConfig, mayTalk: (String) -> Boolean = { true }) {
+        /** How many questions were open at every question that was sent. */
+        val questions = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        private val counting = object : MetricsSink {
+            override fun record(event: String, fields: Map<String, Any?>) { if (event == "link_check") questions += fields["question"] as Int }
+        }
         val identity = LocalIdentity.generate(name)
         val contacts = InMemoryTrustedContactStore()
         val store = InMemoryDtnStore()
@@ -61,7 +66,7 @@ class OneWayLinkTest {
 
         init {
             core = NetworkingCore(
-                scope, dtn, config, clock, MetricsSink.NONE, listOf(probes, sos), NoiseStaticKey.generate(),
+                scope, dtn, config, clock, counting, listOf(probes, sos), NoiseStaticKey.generate(),
                 PeerCapabilities(config.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(SosReceiving.NORMAL)), mayTalk,
             )
             core.start()
@@ -196,6 +201,19 @@ class OneWayLinkTest {
         repeat(8) { two.a.dtn.createMessage(two.b.identity.nodeId, "message $it", "en") }
         waitFor("all arrive") { two.b.dtn.deliveredMessages().size == 8 }
         delay(2_000)
+        assertEquals(1, two.connections)
+    }
+
+    /** On a real phone the answer can be here before Android says that the question left. */
+    @Test
+    fun anAnswerThatIsFasterThanTheReportOfSendingCounts() = runBlocking<Unit> {
+        val two = Two(bConfig = old)
+        two.connected()
+        two.fromA.reportsSentAfterMs = 60
+        delay(200)
+        two.a.questions.clear()
+        delay(5_000)
+        assertTrue("${two.a.questions}", two.a.questions.isNotEmpty() && two.a.questions.all { it == 1 })
         assertEquals(1, two.connections)
     }
 

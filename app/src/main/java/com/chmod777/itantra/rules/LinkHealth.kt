@@ -55,11 +55,18 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
         return if (asked < config.linkQuestions) Step.ASK else Step.END
     }
 
+    /** Call this before sending the question: the answer can be here before Android says that it left. */
+    @Synchronized
+    fun onAsking() {
+        asked++
+        askedAtMs = awakeMs
+    }
+
     /** The question left. [sendingMs]: how long that took, which says how slow this connection is. */
     @Synchronized
     fun onAsked(nowMs: Long, sendingMs: Long, longRange: Boolean = false) {
         lastTickMs = nowMs
-        asked++
+        if (asked == 0) return // Answered already.
         askedAtMs = awakeMs
         patienceMs = (if (longRange) config.linkAnswerLongRangeMs else config.linkAnswerMs) + SLOWNESS * sendingMs
     }
