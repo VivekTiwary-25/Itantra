@@ -53,6 +53,12 @@ class TestLogTest {
     }
 
     @Test
+    fun `it tells headphones from the loudspeaker, by a number only`() {
+        val out = TestLog.line(event(",\"tone\":\"CHIME\",\"output\":8,\"device\":\"Asha's buds\""), now)!!
+        assertEquals(true, out.endsWith("\"tone\":\"CHIME\",\"output\":8}"))
+    }
+
+    @Test
     fun `half a line, as a stopped app leaves it, is skipped`() {
         assertNull(TestLog.line("{\"t_ns\":5,\"wall_ms\":${now - hour},\"ev\":\"fra", now))
         assertNull(TestLog.line("", now))
