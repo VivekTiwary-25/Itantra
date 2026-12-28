@@ -1,0 +1,59 @@
+# Changelog
+
+What changed for the people who use iTantra, in a few plain lines per version. The newest version is on top.
+
+## 1.3 (not released yet)
+
+**New**
+- A page "Experimental" with three switches. "Long range" and "High power" are off, "Name hints" is on.
+  - Long range: uses Bluetooth's slower, longer-reaching mode when both phones have it and have it switched on. Otherwise everything stays normal.
+  - High power: others may find this phone from further away.
+  - Name hints: English speech listens for the names of your contacts and Indian cities. The names stay on the phone.
+- The same page shows for every connected phone how it is connected, its signal, and how many messages were sent, arrived and are waiting. The full test log has the same facts.
+- "Also block SOS": a switch for every blocked person. It is on, also for people who were blocked before.
+- Every line in an SOS chat has a play button. Nothing is read aloud by itself.
+- First responders get an alarm sound of its own. On a locked or dark phone the alarm fills the screen and flashes, at most twice a second. "Flash light for SOS" switches the light off.
+
+**Fixed**
+- Someone who sends another SOS is heard again after 5 minutes instead of an hour, also when they ask every few minutes.
+- A phone that was switched off and on remembers which SOS made their sound already.
+- An SOS that needs help again no longer stays silent on some phones.
+- A quick answer to a connection check counts, so it is not asked twice.
+- The full test log says whether a sound came from headphones or the loudspeaker.
+
+**Still open**
+- How far long range and high power really reach is not measured yet. That needs real phones.
+- Your own SOS can still reach someone you blocked.
+- An SOS goes only to phones in direct reach. It does not hop.
+
+## 1.2 (27 December 2026)
+
+**New**
+- A page for every contact, and a page for sounds and alarms.
+- Dictation goes on while another app is open, with a Stop button.
+- "Keep me informed" brings back the notification that iTantra is on.
+- Phone numbers, amounts and times that are spoken are written as digits.
+- Swiping back, and setup progress on Home.
+
+**Fixed**
+- A connection on which one direction has died, for example after headphones connected, is noticed and made again.
+- An SOS that was lost on such a connection is sent again at once.
+- Loading a voice no longer holds up Bluetooth.
+
+**Still open**
+- After a restart a phone could make too many SOS sounds. Fixed in 1.3.
+
+## 1.1 (26 December 2026)
+
+**New**
+- Adding each other by one scan, asking someone nearby, and blocking.
+- Live talk, and dictation in the message box.
+- Ten new voices, and new speech recognition for English and Indian languages. All of it comes inside the app.
+- People whose messages may ring like an alarm.
+- iTantra works in the background, with one switch to turn it off.
+- A full test log that testers can send. It has no messages, names or keys in it.
+
+**Fixed**
+- An open SOS never vanishes, and the next SOS works.
+- In a crowd, an SOS no longer waits behind messages.
+- A sentence from a live talk that comes too late is shown with its time and not spoken.
