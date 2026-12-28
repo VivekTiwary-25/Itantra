@@ -158,6 +158,7 @@ class ValidationReceiver : BroadcastReceiver() {
             "person_undo" -> NetworkingRuntime.people.undoAdded()
             "person_block" -> NetworkingRuntime.blockContact(NetworkingRuntime.database.all().first { it.localName == intent.getStringExtra("name") }.nodeId.toHex())
             "person_unblock" -> NetworkingRuntime.database.blocked().forEach { NetworkingRuntime.unblock(it.id) }
+            "person_block_sos" -> NetworkingRuntime.database.blocked().forEach { NetworkingRuntime.setBlocksSos(it.id, intent.getBooleanExtra("on", true)) }
             "live_call" -> onMain { LiveSession.start(idOf(intent.getStringExtra("name")!!), intent.getStringExtra("lang") ?: "en") }
             "live_join" -> onMain { LiveSession.join(intent.getStringExtra("lang") ?: "en") }
             "live_leave" -> onMain { LiveSession.leave() }
