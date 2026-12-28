@@ -96,6 +96,8 @@ class ValidationReceiver : BroadcastReceiver() {
                 Experiments.all.first { it.name == intent.getStringExtra("switch") }.set(intent.getBooleanExtra("on", true))
                 write(context, "experiment", mapOf("now" to Experiments.positions()))
             }
+            // --es as NONE|CANNOT|IGNORES|BREAKS. After it, switch long range off and on.
+            "long_range_fault" -> SessionFaultInjection.longRange = SessionFaultInjection.LongRangeFault.valueOf(intent.getStringExtra("as") ?: "NONE")
             "miss_service_changes" -> SessionFaultInjection.missServiceChanges = intent.getBooleanExtra("on", true)
             // As if those phones were out of range. Short IDs, with commas between. Empty: everybody is in range again.
             "out_of_range" -> {

@@ -194,6 +194,10 @@ object SessionFaultInjection {
     /** As if Android had not said that the other phone's services changed. */
     @Volatile var missServiceChanges = false
 
+    /** As if this phone could not do long range, or said that it can and then did nothing, or lost the connection over it. */
+    @Volatile var longRange = LongRangeFault.NONE
+    enum class LongRangeFault { NONE, CANNOT, IGNORES, BREAKS }
+
     fun armCorruptNextFrame() { corruptNext = true }
     fun armReplayNextFrame() { replayNext = true }
 

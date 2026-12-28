@@ -236,6 +236,11 @@ class BleGattClientLink(
     }
 
     override fun askPhy(coded: Boolean) {
+        if (coded) when (SessionFaultInjection.longRange) {
+            SessionFaultInjection.LongRangeFault.IGNORES -> return
+            SessionFaultInjection.LongRangeFault.BREAKS -> { scope.launch { endUnanswered() }; return }
+            else -> Unit
+        }
         val mask = if (coded) BluetoothDevice.PHY_LE_CODED_MASK else BluetoothDevice.PHY_LE_1M_MASK or BluetoothDevice.PHY_LE_2M_MASK
         gatt?.setPreferredPhy(mask, mask, if (coded) BluetoothDevice.PHY_OPTION_S8 else BluetoothDevice.PHY_OPTION_NO_PREFERRED)
     }

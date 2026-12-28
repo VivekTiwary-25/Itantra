@@ -26,8 +26,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.network.ItantraNetwork
+import com.chmod777.itantra.rules.LongRangeSupport
 import com.chmod777.itantra.rules.TestRing
+import com.chmod777.itantra.service.Experiments
+import com.chmod777.itantra.session.SessionFaultInjection
+import com.chmod777.itantra.transport.ble.longRangeSupport
 import com.chmod777.itantra.ui.app.Direction
+import com.chmod777.itantra.ui.app.ExperimentalScreen
 import com.chmod777.itantra.ui.app.ITantraApp
 import com.chmod777.itantra.ui.app.ItantraTheme
 import com.chmod777.itantra.ui.app.LiveScreen
@@ -135,6 +140,28 @@ class ScreensInstrumentedTest {
         step = TestRing.Step.Ready
         screen.onNodeWithText("TEST RING").assertIsEnabled().performClick()
         assertEquals(2, asked)
+    }
+
+    @Test
+    fun aPhoneWithoutLongRangeSaysSoAndItsSwitchCannotBeUsed() {
+        val before = Experiments.nameHints.on.value
+        SessionFaultInjection.longRange = SessionFaultInjection.LongRangeFault.CANNOT
+        try {
+            screen.setContent { ItantraTheme { ExperimentalScreen(emptyList(), onBack = {}) } }
+            screen.waitForIdle()
+            // With Bluetooth off no phone can tell.
+            if (longRangeSupport(InstrumentationRegistry.getInstrumentation().targetContext) == LongRangeSupport.NO) {
+                screen.onNodeWithText("This phone cannot do it.").assertIsDisplayed()
+                screen.onNodeWithText("Long range").performClick()
+                assertEquals(false, Experiments.longRange.on.value)
+            }
+            screen.onNodeWithText("Name hints").performClick()
+            screen.waitForIdle()
+            assertEquals(!before, Experiments.nameHints.on.value)
+        } finally {
+            SessionFaultInjection.longRange = SessionFaultInjection.LongRangeFault.NONE
+            Experiments.nameHints.set(before)
+        }
     }
 
     @Test

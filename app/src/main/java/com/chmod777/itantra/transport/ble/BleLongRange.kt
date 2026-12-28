@@ -16,11 +16,13 @@ import android.os.ParcelUuid
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.rules.LongRangeSupport
 import com.chmod777.itantra.rules.Pace
+import com.chmod777.itantra.session.SessionFaultInjection
 
 /** What the phone says about itself. With Bluetooth off, Android says no to everything, so that is no answer. */
 fun longRangeSupport(context: Context): LongRangeSupport {
     val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return LongRangeSupport.NO
     if (!adapter.isEnabled) return LongRangeSupport.NOT_KNOWN
+    if (SessionFaultInjection.longRange == SessionFaultInjection.LongRangeFault.CANNOT) return LongRangeSupport.NO
     return if (runCatching { adapter.isLeCodedPhySupported && adapter.isLeExtendedAdvertisingSupported }.getOrDefault(false)) LongRangeSupport.YES else LongRangeSupport.NO
 }
 
