@@ -7,6 +7,9 @@ import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.LinkFrameType
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.LinkPhy
+import com.chmod777.itantra.rules.LongRangeLink
+import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.StepPatience
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.transport.LinkClosedException
@@ -72,6 +75,49 @@ abstract class BleGattLinkCore(
 
     @Volatile protected var attMtu: Int = GattProfile.DEFAULT_ATT_MTU
     final override val negotiatedMtu: Int? get() = attMtu
+
+    private val longRange = LongRangeLink(PlanConfig.DEFAULT, caller = role == LinkRole.INITIATOR)
+    final override val phy: LinkPhy get() = longRange.inUse
+    /** What the handshake said. Null: it is not done yet. */
+    @Volatile internal var longRangeAgreed: Boolean? = null
+        private set
+    final override fun onLongRangeAgreed(both: Boolean) { longRangeAgreed = both }
+    /** Made on long range from the start, because nothing else reached that far. */
+    internal open val byLongRange get() = false
+    /** What the end of this connection says about long range with that phone. */
+    internal fun longRangeEnd(): LongRangeLink.End = if (byLongRange || !broke) LongRangeLink.End.NOTHING else longRange.end(clock.elapsedMs())
+
+    /** Asks Android to change how this connection sends. The answer comes to [onPhyReported], or never. */
+    protected abstract fun askPhy(coded: Boolean)
+    protected abstract fun readPhy()
+
+    /** Once a second. [on]: the switch in this phone now. [mayAsk]: changing did not break the last connections to this phone. */
+    internal fun tickLongRange(on: Boolean, mayAsk: Boolean) {
+        val agreed = longRangeAgreed ?: return
+        if (state != PeerLink.State.READY || !mayAsk && phy != LinkPhy.LONG) return
+        longRange.agreed(agreed && on)
+        val step = longRange.tick(clock.elapsedMs())
+        if (step == LongRangeLink.Step.NOTHING) return
+        mark("long_range_step", mapOf("how" to step.name))
+        // Whatever goes wrong here, the connection itself is as it was.
+        runCatching {
+            when (step) {
+                LongRangeLink.Step.ASK_LONG -> askPhy(coded = true)
+                LongRangeLink.Step.ASK_NORMAL -> askPhy(coded = false)
+                else -> readPhy()
+            }
+        }.onFailure { mark("long_range_refused", mapOf("cause" to it.javaClass.simpleName)) }
+    }
+
+    /** Android callback thread: what the radio really uses, by Android's numbers (1 and 2 are normal, 3 is Coded). */
+    protected fun onPhyReported(tx: Int, rx: Int, status: Int, asked: Boolean) {
+        mark("phy", mapOf("tx" to tx, "rx" to rx, "status" to status, "how" to if (asked) "read" else "changed"))
+        if (status != 0) return
+        longRange.onPhy(tx == PHY_CODED, rx == PHY_CODED)
+        onPhyKnown(phy)
+    }
+
+    protected open fun onPhyKnown(phy: LinkPhy) = Unit
 
     private val connectionSessionId = ByteBuffer.wrap(Primitives.randomBytes(4)).int
     private var nextFrameId = 0
@@ -180,7 +226,7 @@ abstract class BleGattLinkCore(
                 continue
             }
             val startedMs = clock.elapsedMs()
-            val limitMs = patience.limitMs(isNew = greeting)
+            val limitMs = patience.limitMs(isNew = greeting, longRange = phy == LinkPhy.LONG)
             val ok = try {
                 withTimeout(limitMs) { completion.await() }
             } catch (e: TimeoutCancellationException) {
@@ -276,7 +322,7 @@ abstract class BleGattLinkCore(
      */
     suspend fun closeAndTell() {
         if (state == PeerLink.State.READY) {
-            runCatching { withTimeout(BYE_MS) { writeFrameRaw(LinkFrame(LinkFrameType.BYE, ByteArray(0)).encode()) } }
+            runCatching { withTimeout(if (phy == LinkPhy.LONG) LONG_RANGE_BYE_MS else BYE_MS) { writeFrameRaw(LinkFrame(LinkFrameType.BYE, ByteArray(0)).encode()) } }
         }
         close()
     }
@@ -298,6 +344,9 @@ abstract class BleGattLinkCore(
         /** Largest ATT MTU the BLE spec allows; bounds a peer's HELLO hint. */
         const val MAX_ATT_MTU = 517
         private const val BYE_MS = 500L
+        private const val LONG_RANGE_BYE_MS = 2_000L
+        /** BluetoothDevice.PHY_LE_CODED */
+        private const val PHY_CODED = 3
     }
 
     /** Periodic reassembly timeout sweep, driven by the link manager. */

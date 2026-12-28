@@ -14,6 +14,7 @@ import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.protocol.ProtocolFrame
 import com.chmod777.itantra.protocol.cbor.MalformedInputException
 import com.chmod777.itantra.rules.LinkHealth
+import com.chmod777.itantra.rules.LinkPhy
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
 import com.chmod777.itantra.transport.PeerLink
@@ -127,14 +128,16 @@ class NetworkingCore(
             return@launch
         }
         metrics.record("noise_start", linkFields)
+        val said = localCapabilities
         val secure = try {
-            SecureSession.establish(link, this, staticKey, localCapabilities, config, clock::monotonicNs)
+            SecureSession.establish(link, this, staticKey, said, config, clock::monotonicNs)
         } catch (e: HandshakeFailedException) {
             metrics.record("noise_failed", linkFields + ("cause" to e.message))
             link.close()
             return@launch
         }
         link.greeted()
+        link.onLongRangeAgreed(said.longRange && secure.peerCapabilities.longRange)
         metrics.record("noise_done", linkFields + ("handshake_ns" to secure.handshakeDurationNs))
         runSession(secure)
     }
@@ -211,7 +214,7 @@ class NetworkingCore(
                             question = id
                             metrics.record("link_check", mapOf("link" to handle.linkId, "question" to health.asked + 1, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))
                             secure.send(ProbeFrame(id, hopsRemaining = 0, hopsTraversed = 0, echoPayload = false, payload = ByteArray(0)).encode())
-                            clock.elapsedMs().let { health.onAsked(it, it - now) }
+                            clock.elapsedMs().let { health.onAsked(it, it - now, longRange = secure.link.phy == LinkPhy.LONG) }
                         }
                         LinkHealth.Step.END -> {
                             metrics.record("link_silent", mapOf("link" to handle.linkId, "questions" to health.asked, "heard_ago_ms" to now - maxOf(heardAtMs, secure.link.heardAtMs)))

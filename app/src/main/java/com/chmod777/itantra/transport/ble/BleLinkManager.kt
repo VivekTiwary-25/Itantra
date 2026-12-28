@@ -11,7 +11,10 @@ import com.chmod777.itantra.rules.ConnectPauses
 import com.chmod777.itantra.rules.LinkRoom
 import com.chmod777.itantra.rules.LinkSlot
 import com.chmod777.itantra.rules.LinkSlots
+import com.chmod777.itantra.rules.LongRangeSupport
+import com.chmod777.itantra.rules.LongRangeTrouble
 import com.chmod777.itantra.rules.Pace
+import com.chmod777.itantra.rules.TwoSignals
 import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.rules.RadioPace
@@ -71,6 +74,7 @@ class BleLinkManager(
         @Volatile var hit: ScanHit,
         val firstSeenMs: Long,
         @Volatile var lastSeenMs: Long,
+        val signals: TwoSignals,
         val samples: ArrayDeque<Int> = ArrayDeque(),
     )
 
@@ -113,6 +117,13 @@ class BleLinkManager(
 
     private val advertiser = BleAdvertiser(context, metrics)
     private val scanner = BleScanner(context, metrics)
+    private val longAdvertiser = LongRangeAdvertiser(context, metrics)
+    private val longScanner = LongRangeScanner(context, metrics)
+    private val longTrouble = LongRangeTrouble(plan)
+    /** The switch is on, and this phone can do it. Everything below that is about long range waits for this. */
+    @Volatile private var longRange = false
+    @Volatile private var longScanTriedMs: Long? = null
+    @Volatile private var longSignalTriedMs = 0L
     private val server = BleGattServer(context, scope, config, clock, metrics, { localShortId }) { link ->
         register(link, link.deviceAddress)
     }
@@ -143,6 +154,8 @@ class BleLinkManager(
         tickJob?.cancel()
         scanner.stop()
         advertiser.stop()
+        longScanner.stop()
+        longAdvertiser.stop()
         links.values.forEach { link -> scope.launch { link.close() } }
         links.clear()
         linkedAddresses.clear()
@@ -157,6 +170,24 @@ class BleLinkManager(
         this.receiving = receiving
         this.helping = helping
         refreshRadio()
+    }
+
+    /**
+     * The normal signal, the normal listening and every connection that is needed for an SOS stay as they are.
+     * The other connections are made anew when it is switched on, because the phones agree on it when they greet.
+     */
+    fun setLongRange(on: Boolean) {
+        val can = on && longRangeSupport(context) == LongRangeSupport.YES
+        if (can == longRange) return
+        longRange = can
+        if (can) {
+            longScanTriedMs = null
+            startLongSignal()
+            links.filter { (id, link) -> id !in kept && id !in sosLinks && link.longRangeAgreed == false }.keys.forEach { drop(it, "long range was switched on") }
+        } else {
+            longAdvertiser.stop()
+            longScanner.stop()
+        }
     }
 
     fun setNeeds(connectTo: Set<String>, keep: Set<String>) {
@@ -199,7 +230,31 @@ class BleLinkManager(
     private fun startAdvertising() {
         val payload = payload()
         advertised = payload
-        advertiser.start(payload, pace.signal, doorOpen) { publishStatus() }
+        // A phone has room for only a few signals. The normal one always gets its place first.
+        longAdvertiser.stop()
+        advertiser.start(payload, pace.signal, doorOpen, ::onSignalStatus)
+    }
+
+    private fun onSignalStatus(status: BleAdvertiser.Status) {
+        if (longRange && status == BleAdvertiser.Status.Advertising) startLongSignal()
+        publishStatus()
+    }
+
+    private fun startLongSignal() {
+        val payload = advertised ?: return
+        if (!longRange || advertiser.status != BleAdvertiser.Status.Advertising) return
+        longSignalTriedMs = clock.elapsedMs()
+        longAdvertiser.start(payload, pace.signal, doorOpen)
+    }
+
+    /** Once, and again after a failure. Android allows an app few scan starts, and the normal one goes first. */
+    private fun keepLongRange(now: Long) {
+        if (!longRange) return
+        if (!longAdvertiser.running && now - longSignalTriedMs >= LONG_AGAIN_MS) startLongSignal()
+        if (longScanner.scanning || !scanner.scanning || scanDue || longScanTriedMs?.let { now - it < LONG_AGAIN_MS } == true) return
+        if (!scanLimiter.tryAcquire(now)) return
+        longScanTriedMs = now
+        longScanner.start(::onHit)
     }
 
     private fun startScan() {
@@ -218,13 +273,16 @@ class BleLinkManager(
         if (hit.payload.shortId.contentEquals(localShortId) || id in SessionFaultInjection.outOfRange) return
         val now = clock.elapsedMs()
         val observation = observations.compute(id) { _, existing ->
-            val o = existing ?: Observation(hit, now, now).also {
+            val o = existing ?: Observation(hit, now, now, TwoSignals(plan)).also {
                 metrics.record("peer_discovered", mapOf("peer" to id.take(8), "rssi" to hit.rssi))
             }
-            o.hit = hit
+            o.signals.onHeard(hit.coded, now)
+            // The long range signal comes from an address of its own. While the normal one is heard, that is the one to call.
+            o.hit = if (hit.coded && o.signals.normalFresh(now)) ScanHit(o.hit.device, hit.payload, o.hit.rssi) else hit
             o.lastSeenMs = now
             o
         }!!
+        if (hit.coded && observation.signals.normalFresh(now)) return
         synchronized(observation.samples) {
             observation.samples.addLast(hit.rssi)
             while (observation.samples.size > 8) observation.samples.removeFirst()
@@ -240,6 +298,8 @@ class BleLinkManager(
         links.values.forEach { it.sweepReassembly() }
         if (!scanner.scanning || scanDue) startScan()
         refreshRadio()
+        keepLongRange(now)
+        links.values.forEach { it.tickLongRange(longRange, longTrouble.mayAsk(it.peerSessionId.toHex(), now)) }
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
         slots.ownSos = signal.open || helping
@@ -308,8 +368,9 @@ class BleLinkManager(
         val address = observation.hit.device.address
         if (!connectingAddresses.add(address)) return
         connecting += id
-        val link = BleGattClientLink(context, observation.hit.device, observation.hit.payload.shortId, localShortId, config, clock, metrics, scope) { atOnce -> onRefused(id, atOnce) }
-        metrics.record("connect_attempt", mapOf("peer" to id.take(8), "link" to link.linkId))
+        val byLongRange = longRange && observation.signals.onlyLong(clock.elapsedMs())
+        val link = BleGattClientLink(context, observation.hit.device, observation.hit.payload.shortId, localShortId, config, clock, metrics, scope, { atOnce -> onRefused(id, atOnce) }, byLongRange)
+        metrics.record("connect_attempt", mapOf("peer" to id.take(8), "link" to link.linkId) + if (byLongRange) mapOf("how" to "long range") else emptyMap())
         scope.launch {
             try {
                 link.connect()
@@ -376,6 +437,7 @@ class BleLinkManager(
         onLinkReady(link)
         scope.launch {
             link.stateFlow.first { it == PeerLink.State.CLOSED || it == PeerLink.State.FAILED }
+            longTrouble.onEnded(peerId, link.longRangeEnd(), clock.elapsedMs())
             links.remove(link.peerName, link)
             ending -= link
             linkedAddresses.remove(link)
@@ -468,6 +530,7 @@ class BleLinkManager(
 
     private companion object {
         const val MIN_SAMPLES = 3
+        const val LONG_AGAIN_MS = 60_000L
         const val STILL_THERE_MS = 10_000L
         const val REVISIT_MS = 2 * 60_000L
         const val MAX_VISITS = 1_000

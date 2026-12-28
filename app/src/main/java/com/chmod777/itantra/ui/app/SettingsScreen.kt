@@ -127,7 +127,7 @@ internal fun SettingsScreen(
             Text("This is what your contacts see.", color = Ink.muted, fontSize = 13.sp)
 
             Spacer(Modifier.height(18.dp))
-            SwitchRow("iTantra is on", "Off means no messages and no SOS, until you switch it on again.", on, onTurnOn)
+            SwitchRow("iTantra is on", "Off means no messages and no SOS, until you switch it on again.", on, onChange = onTurnOn)
             Spacer(Modifier.height(8.dp))
             KeepInformed()
 

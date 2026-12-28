@@ -13,7 +13,8 @@ object TestLog {
             "hops hops_traversed payload_bytes send_ns rtt_ns proc_ns relay_proc_ns send_done_ns in_link out_link " +
             "alert tone kind why cause reason how state signal frame taken scanned by since_boot_ms for_ms ms " +
             "lang source chars audio_ms took_ms at " +
-            "switch on"
+            "switch on " +
+            "tx rx dbm"
         ).split(' ').toSet()
 
     /** `"name":value`, as [com.chmod777.itantra.metrics.JsonlMetricsRecorder] writes it. */

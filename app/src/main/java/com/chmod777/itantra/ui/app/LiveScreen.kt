@@ -98,7 +98,7 @@ internal fun LiveScreen(
                 StatusLine(if (speaking) "Listening…" else if (holdToTalk) "Hold to talk" else "Just talk. Each pause sends what you said.", color = if (speaking) Ink.gold else Ink.muted)
                 Spacer(Modifier.height(14.dp))
                 Column(Modifier.padding(horizontal = 20.dp)) {
-                    SwitchRow("Hold to talk", if (holdToTalk) "Like a walkie-talkie. Off works like a phone call." else "The microphone stays open, like in a phone call.", holdToTalk, onHoldToTalk)
+                    SwitchRow("Hold to talk", if (holdToTalk) "Like a walkie-talkie. Off works like a phone call." else "The microphone stays open, like in a phone call.", holdToTalk, onChange = onHoldToTalk)
                 }
                 PrimaryPill("Leave", onClick = onLeave, color = Ink.sos, contentColor = Ink.text, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
             }

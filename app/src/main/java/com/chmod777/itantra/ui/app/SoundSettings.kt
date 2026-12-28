@@ -38,7 +38,7 @@ import androidx.compose.foundation.layout.heightIn
 import com.chmod777.itantra.service.AlertCenter
 
 @Composable
-internal fun SwitchRow(title: String, about: String, checked: Boolean, onChange: (Boolean) -> Unit) = Row(
+internal fun SwitchRow(title: String, about: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) = Row(
     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.surface).padding(horizontal = 16.dp, vertical = 14.dp),
     verticalAlignment = Alignment.CenterVertically
 ) {
@@ -51,6 +51,7 @@ internal fun SwitchRow(title: String, about: String, checked: Boolean, onChange:
     Switch(
         checked = checked,
         onCheckedChange = onChange,
+        enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Ink.onGold, checkedTrackColor = Ink.gold, uncheckedThumbColor = Ink.muted, uncheckedTrackColor = Ink.inset,
         )

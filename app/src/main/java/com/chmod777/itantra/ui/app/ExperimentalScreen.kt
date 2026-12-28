@@ -12,9 +12,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chmod777.itantra.rules.LongRangeSupport
+import com.chmod777.itantra.service.Experiments
+import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.transport.ble.longRangeSupport
 
 /** Things that are being tried out. Each has a switch of its own. */
 @Composable
@@ -27,6 +35,26 @@ internal fun ExperimentalScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             "Being tried out. For a fair comparison, set both phones the same way.",
             color = Ink.muted, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 14.dp)
         )
+        LongRangeSwitch()
         Spacer(Modifier.height(24.dp))
     }
+}
+
+@Composable
+private fun LongRangeSwitch() {
+    val context = LocalContext.current
+    val radio by NetworkingRuntime.radioStatus.collectAsState()
+    val support = remember(radio) { longRangeSupport(context) }
+    val on by Experiments.longRange.on.collectAsState()
+    SwitchRow(
+        "Long range",
+        when (support) {
+            LongRangeSupport.YES -> "Slower, but may reach further. Works only when the other phone has it on too. Otherwise everything stays normal."
+            LongRangeSupport.NO -> "This phone cannot do it."
+            LongRangeSupport.NOT_KNOWN -> "Switch Bluetooth on to see whether this phone can do it."
+        },
+        checked = on && support != LongRangeSupport.NO,
+        enabled = support == LongRangeSupport.YES || on && support == LongRangeSupport.NOT_KNOWN,
+        onChange = Experiments.longRange::set,
+    )
 }

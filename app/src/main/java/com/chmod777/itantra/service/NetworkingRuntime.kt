@@ -32,6 +32,7 @@ import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.ProtocolConfig
 import com.chmod777.itantra.rules.Carry
 import com.chmod777.itantra.rules.CarryRules
+import com.chmod777.itantra.rules.LongRangeSupport
 import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.rules.PartnerSearch
 import com.chmod777.itantra.rules.RadioAction
@@ -45,6 +46,7 @@ import com.chmod777.itantra.sos.SosPeople
 import com.chmod777.itantra.sos.SosRadio
 import com.chmod777.itantra.transport.BluetoothPermissions
 import com.chmod777.itantra.transport.ble.BleLinkManager
+import com.chmod777.itantra.transport.ble.longRangeSupport
 import com.chmod777.itantra.transport.rfcomm.RfcommLinkConnector
 import java.io.File
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -76,7 +78,7 @@ class AndroidDtnClock(private val context: Context) : DtnClock {
  * Bluetooth goes off. Messages, contacts and SOS belong to [NetworkingRuntime] and carry on.
  */
 class RadioSession(
-    context: Context,
+    private val app: Context,
     parentScope: CoroutineScope,
     val config: ProtocolConfig,
     clock: DtnClock,
@@ -95,8 +97,8 @@ class RadioSession(
     lateinit var core: NetworkingCore
         private set
     val probes = ProbeService(clock, metrics, config) { core.sessionHandles() }
-    val ble = BleLinkManager(context, scope, config, clock, metrics) { link -> core.attach(link) }
-    val rfcomm = RfcommLinkConnector(context, scope, config, metrics) { link -> core.attach(link) }
+    val ble = BleLinkManager(app, scope, config, clock, metrics) { link -> core.attach(link) }
+    val rfcomm = RfcommLinkConnector(app, scope, config, metrics) { link -> core.attach(link) }
     val benchmark = BenchmarkRunner(probes, metrics.file.parentFile!!, metrics.deviceLabel, metrics.runId)
 
     init {
@@ -108,9 +110,17 @@ class RadioSession(
     suspend fun start() {
         core.start()
         tellNearbyPhones()
+        ble.setLongRange(Experiments.longRange.on.value)
         ble.start()
         rfcomm.listen()
         scope.launch { sos.signal.collect { tellNearbyPhones() } }
+        scope.launch {
+            Experiments.longRange.on.collect {
+                // First what this phone says of itself in the next handshake, then the connections that need a new one.
+                core.localCapabilities = capabilities()
+                ble.setLongRange(it)
+            }
+        }
         scope.launch {
             dtn.events.collect {
                 when (it) {
@@ -147,7 +157,9 @@ class RadioSession(
 
     private companion object { const val BUSY_CHECK_MS = 5_000L }
 
-    private fun capabilities() = PeerCapabilities(config.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(sos.receiving))
+    private fun capabilities() = PeerCapabilities(config.protocolMajor, PeerCapabilities.FLAG_DTN_RELAY or PeerCapabilities.flagsFor(sos.receiving) or longRangeFlag())
+
+    private fun longRangeFlag() = if (Experiments.longRange.on.value && longRangeSupport(app) == LongRangeSupport.YES) PeerCapabilities.FLAG_LONG_RANGE else 0
 }
 
 /**

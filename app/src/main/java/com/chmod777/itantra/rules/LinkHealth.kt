@@ -57,11 +57,11 @@ class LinkHealth(private val config: ProtocolConfig, nowMs: Long, heardAtMs: Lon
 
     /** The question left. [sendingMs]: how long that took, which says how slow this connection is. */
     @Synchronized
-    fun onAsked(nowMs: Long, sendingMs: Long) {
+    fun onAsked(nowMs: Long, sendingMs: Long, longRange: Boolean = false) {
         lastTickMs = nowMs
         asked++
         askedAtMs = awakeMs
-        patienceMs = config.linkAnswerMs + SLOWNESS * sendingMs
+        patienceMs = (if (longRange) config.linkAnswerLongRangeMs else config.linkAnswerMs) + SLOWNESS * sendingMs
     }
 
     @Synchronized

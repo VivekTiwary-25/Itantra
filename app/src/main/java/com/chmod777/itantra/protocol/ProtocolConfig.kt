@@ -52,6 +52,8 @@ data class ProtocolConfig(
     val linkCheckAfterSosMs: Long = 3_000,
     /** For one answer. A slow connection gets more. */
     val linkAnswerMs: Long = 5_000,
+    /** Long range sends eight times slower or worse, and much of it twice where it is hardly heard. */
+    val linkAnswerLongRangeMs: Long = 12_000,
     val linkQuestions: Int = 2,
 
     // --- Noise hop security (spec §9, audit #6) ---

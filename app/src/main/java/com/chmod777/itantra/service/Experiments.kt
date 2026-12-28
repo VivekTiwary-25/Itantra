@@ -23,7 +23,10 @@ object Experiments {
         }
     }
 
-    val all: List<Experiment> = emptyList()
+    /** Bluetooth's Coded PHY, beside the normal way of sending. */
+    val longRange = Experiment("long_range", normally = false)
+
+    val all: List<Experiment> = listOf(longRange)
 
     private var prefs: android.content.SharedPreferences? = null
 

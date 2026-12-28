@@ -132,6 +132,14 @@ class BleGattServer(
             server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
         }
 
+        override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+            links[device.address]?.onPhy(txPhy, rxPhy, status, asked = false)
+        }
+
+        override fun onPhyRead(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+            links[device.address]?.onPhy(txPhy, rxPhy, status, asked = true)
+        }
+
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
             links[device.address]?.onIndicationSent(status == BluetoothGatt.GATT_SUCCESS)
         }
@@ -193,6 +201,13 @@ class BleGattServer(
         links.remove(device.address, link)
         runCatching { server?.cancelConnection(device) }
     }
+
+    internal fun askPhy(device: BluetoothDevice, coded: Boolean) {
+        val mask = if (coded) BluetoothDevice.PHY_LE_CODED_MASK else BluetoothDevice.PHY_LE_1M_MASK or BluetoothDevice.PHY_LE_2M_MASK
+        server?.setPreferredPhy(device, mask, mask, if (coded) BluetoothDevice.PHY_OPTION_S8 else BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+    }
+
+    internal fun readPhy(device: BluetoothDevice) { server?.readPhy(device) }
 
     internal fun linkReady(link: BleGattServerLink) = onLinkReady(link)
 
@@ -263,6 +278,10 @@ class BleGattServerLink internal constructor(
             failAndClose("server setup failed: ${e.message}")
         }
     }
+
+    internal fun onPhy(tx: Int, rx: Int, status: Int, asked: Boolean) = onPhyReported(tx, rx, status, asked)
+    override fun askPhy(coded: Boolean) = owner.askPhy(device, coded)
+    override fun readPhy() = owner.readPhy(device)
 
     /** The central initiates; the server side never calls connect(). */
     override suspend fun connect() = Unit

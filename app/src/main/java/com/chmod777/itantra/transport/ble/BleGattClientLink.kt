@@ -13,6 +13,7 @@ import android.os.Build
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.LinkPhy
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
@@ -45,6 +46,8 @@ class BleGattClientLink(
     private val scope: CoroutineScope,
     /** Android did not make the connection. True when it said so at once, more than once. The answer: is it worth trying on? */
     private val onRefused: (atOnce: Boolean) -> Boolean = { true },
+    /** Only its long range signal is heard, so it has to be called on that. */
+    override val byLongRange: Boolean = false,
 ) : BleGattLinkCore(LinkRole.INITIATOR, config, clock, metrics, localShortId, advertisedShortId) {
 
     @Volatile private var gatt: BluetoothGatt? = null
@@ -87,6 +90,9 @@ class BleGattClientLink(
             if (status == BluetoothGatt.GATT_SUCCESS) attMtu = mtu
             step?.complete(status)
         }
+
+        override fun onPhyUpdate(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) = onPhyReported(txPhy, rxPhy, status, asked = false)
+        override fun onPhyRead(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) = onPhyReported(txPhy, rxPhy, status, asked = true)
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             step?.complete(status)
@@ -135,7 +141,11 @@ class BleGattClientLink(
             connected = CompletableDeferred()
             // Still the supported LE connect path for minSdk 26; newer overloads are API-gated.
             @Suppress("DEPRECATION")
-            val g = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            val g = if (byLongRange) {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK or BluetoothDevice.PHY_LE_CODED_MASK)
+            } else {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            }
             gatt = g ?: throw LinkClosedException("connectGatt returned null")
             val status = try {
                 withTimeout(config.gattConnectTimeoutMs) { connected.await() }
@@ -224,6 +234,22 @@ class BleGattClientLink(
             g.writeCharacteristic(characteristic)
         }
     }
+
+    override fun askPhy(coded: Boolean) {
+        val mask = if (coded) BluetoothDevice.PHY_LE_CODED_MASK else BluetoothDevice.PHY_LE_1M_MASK or BluetoothDevice.PHY_LE_2M_MASK
+        gatt?.setPreferredPhy(mask, mask, if (coded) BluetoothDevice.PHY_OPTION_S8 else BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+    }
+
+    override fun readPhy() { gatt?.readPhy() }
+
+    /** One long range packet can last longer than the pause between two meetings that is best for normal ones. */
+    override fun onPhyKnown(phy: LinkPhy) {
+        val wide = phy == LinkPhy.LONG
+        if (wide == widePauses) return
+        widePauses = wide
+        gatt?.requestConnectionPriority(if (wide) BluetoothGatt.CONNECTION_PRIORITY_BALANCED else BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+    }
+    private var widePauses = false
 
     private fun closeGatt() {
         val g = gatt ?: return

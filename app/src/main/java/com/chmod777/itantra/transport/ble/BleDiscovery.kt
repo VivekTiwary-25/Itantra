@@ -94,7 +94,7 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
 }
 
 /** A deduplicated scan hit. The [device] handle stays inside `transport/ble`. */
-class ScanHit(val device: BluetoothDevice, val payload: AdvertisementPayload, val rssi: Int)
+class ScanHit(val device: BluetoothDevice, val payload: AdvertisementPayload, val rssi: Int, /** Heard on long range. */ val coded: Boolean = false)
 
 /**
  * BLE scanner (spec §4.1, audit H): always filtered by the iTantra service data so

@@ -15,8 +15,9 @@ class StepPatience(private val longMs: Long, private val shortMs: Long) {
     }
 
     @Synchronized
-    fun limitMs(isNew: Boolean): Long =
-        if (isNew || last.isEmpty()) longMs else (shortMs + SHARE * last.max()).coerceAtMost(longMs)
+    fun limitMs(isNew: Boolean, longRange: Boolean = false): Long =
+        // Its earlier writes may have been normal ones, and at the edge of its reach much is sent again.
+        if (isNew || longRange || last.isEmpty()) longMs else (shortMs + SHARE * last.max()).coerceAtMost(longMs)
 
     private companion object {
         const val KEPT = 5

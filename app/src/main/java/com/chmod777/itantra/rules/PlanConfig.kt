@@ -167,6 +167,20 @@ data class PlanConfig(
     val connectPauseSosMs: Long = 3 * SECOND,
     /** A connection that broke, but held at least this long, is made again at once. */
     val steadyLinkMs: Long = 1 * MINUTE,
+
+    // --- Long range, see rules/LongRange. Only while its switch is on. ---
+    /** The change takes less than a second. After this long without a word from Android, it is asked what is in use. */
+    val longRangeAnswerMs: Long = 4 * SECOND,
+    val longRangeAgainMs: Long = 15 * SECOND,
+    /** So often on one connection. Then it stays normal. */
+    val longRangeAsks: Int = 3,
+    /** A connection that breaks this soon after the change was asked for broke because of it. */
+    val longRangeSettleMs: Long = 15 * SECOND,
+    /** A phone whose connections break so often while changing is left normal for [longRangeRestMs]. */
+    val longRangeBreaks: Int = 2,
+    val longRangeRestMs: Long = 10 * MINUTE,
+    /** The normal signal was heard this lately: the phone is reached in the normal way. */
+    val normalSignalFreshMs: Long = 6 * SECOND,
     val longVisitMs: Long = 60 * SECOND,
     /** With more phones than this heard in half a minute, ordinary phones signal less often. */
     val crowdAbove: Int = 50,

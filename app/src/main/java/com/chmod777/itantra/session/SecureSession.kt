@@ -32,6 +32,8 @@ import kotlinx.coroutines.withTimeout
 data class PeerCapabilities(val protocolMajor: Int, val flags: Int) {
     val relaysBundles: Boolean get() = flags and FLAG_DTN_RELAY != 0
     val availableToHelp: Boolean get() = flags and FLAG_SOS_RESPONDER != 0
+    /** Long range is switched on there, and that phone can do it. Versions before 1.3 never say so. */
+    val longRange: Boolean get() = flags and FLAG_LONG_RANGE != 0
     val receiving: SosReceiving
         get() = when {
             !availableToHelp -> SosReceiving.OFF
@@ -45,6 +47,7 @@ data class PeerCapabilities(val protocolMajor: Int, val flags: Int) {
         const val FLAG_DTN_RELAY = 0x01
         const val FLAG_SOS_RESPONDER = 0x02
         const val FLAG_FIRST_RESPONDER = 0x04
+        const val FLAG_LONG_RANGE = 0x08
 
         fun flagsFor(receiving: SosReceiving): Int = when (receiving) {
             SosReceiving.OFF -> 0

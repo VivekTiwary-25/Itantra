@@ -1,6 +1,7 @@
 package com.chmod777.itantra.transport
 
 import com.chmod777.itantra.crypto.toHex
+import com.chmod777.itantra.rules.LinkPhy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -62,6 +63,12 @@ interface PeerLink {
 
     /** The handshake is done: it is known who is on the other side. */
     fun greeted() = Unit
+
+    /** How it sends now, as the radio reports it. */
+    val phy: LinkPhy get() = LinkPhy.UNKNOWN
+
+    /** What both phones said in the handshake. [both]: long range is switched on in each of them. */
+    fun onLongRangeAgreed(both: Boolean) = Unit
 
     enum class State { IDLE, CONNECTING, READY, CLOSING, CLOSED, FAILED }
 }
