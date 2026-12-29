@@ -64,7 +64,8 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                size INTEGER NOT NULL, priority INTEGER NOT NULL, copy_tokens INTEGER NOT NULL, hop_count INTEGER NOT NULL,
                age_base_ms INTEGER NOT NULL, age_base_elapsed_ms INTEGER NOT NULL, age_base_boot INTEGER NOT NULL,
                origin TEXT NOT NULL, source_peer TEXT, created_wall INTEGER NOT NULL, last_updated INTEGER NOT NULL,
-               pending_tokens INTEGER, pending_peer TEXT, pending_elapsed INTEGER, pending_boot INTEGER)""",
+               pending_tokens INTEGER, pending_peer TEXT, pending_elapsed INTEGER, pending_boot INTEGER,
+               handed_on INTEGER NOT NULL DEFAULT 0)""",
         )
         db.execSQL("CREATE INDEX bundles_by_id ON bundles(bundle_id)")
         db.execSQL(
@@ -103,6 +104,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         }
         // Whoever is blocked already is blocked for SOS too, as before.
         if (oldVersion == 3) db.execSQL("ALTER TABLE blocks ADD COLUMN sos INTEGER NOT NULL DEFAULT 1")
+        if (oldVersion < 5) db.execSQL("ALTER TABLE bundles ADD COLUMN handed_on INTEGER NOT NULL DEFAULT 0")
     }
 
     /** The contact's own columns are empty for somebody known only by the tag of their phone. */
@@ -232,6 +234,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
                 put("priority", bundle.bundle.priority.wire)
                 put("copy_tokens", bundle.copyTokens)
                 put("hop_count", bundle.hopCount)
+                put("handed_on", bundle.handedOn)
                 put("age_base_ms", bundle.age.ageBaseMs)
                 put("age_base_elapsed_ms", bundle.age.ageBaseElapsedMs)
                 put("age_base_boot", bundle.age.ageBaseBootCount)
@@ -259,6 +262,8 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
 
     override fun totalBundleBytes(): Long = db.rawQuery("SELECT COALESCE(SUM(size),0) FROM bundles", null).use { it.moveToFirst(); it.getLong(0) }
 
+    override fun bundleCount(): Int = db.rawQuery("SELECT COUNT(*) FROM bundles", null).use { it.moveToFirst(); it.getInt(0) }
+
     override fun bundleBytesFromPeerSession(peerSessionKey: String): Long =
         db.rawQuery("SELECT COALESCE(SUM(size),0) FROM bundles WHERE source_peer=?", arrayOf(peerSessionKey)).use { it.moveToFirst(); it.getLong(0) }
 
@@ -282,6 +287,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
             sourcePeerSessionKey = c.strOrNull("source_peer"),
             createdWallMs = c.long("created_wall"),
             pendingSplit = pendingTokens?.let { PendingSplit(it, c.str("pending_peer"), c.long("pending_elapsed"), c.int("pending_boot")) },
+            handedOn = c.int("handed_on"),
         )
     }
 
@@ -551,7 +557,7 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
 
     companion object {
         const val NAME = "itantra_net.db"
-        const val VERSION = 4
+        const val VERSION = 5
 
         private fun hexBytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
         private fun Cursor.str(column: String): String = getString(getColumnIndexOrThrow(column))

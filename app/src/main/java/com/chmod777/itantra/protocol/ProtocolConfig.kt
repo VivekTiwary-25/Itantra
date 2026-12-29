@@ -70,6 +70,14 @@ data class ProtocolConfig(
     val normalPrivateLifetimeMs: Long = 24 * 60 * 60_000L,
     val urgentPrivateLifetimeMs: Long = 6 * 60 * 60_000L,
     val privateHopGuard: Int = 16,
+    /** To how many other phones one phone hands a message on. The receiver does not count, and the number does not halve on the way. */
+    val handOnLimit: Int = 3,
+    /** Above this share of [maxStoredBundles] or [maxStoredBytes] only the halving copy budget counts. */
+    val handOnWhileUsedBelow: Double = 0.25,
+    /** What lives shorter keeps to the copy budget: the signals of a live session come every few seconds. */
+    val handOnMinLifetimeMs: Long = 60 * 60_000L,
+    /** A phone that broke off a transfer and stays away holds up the others only this long. */
+    val handOnRetryMs: Long = 60_000,
     val paddingBucketsBytes: List<Int> = listOf(256, 1024, 4096, 16 * 1024, 24 * 1024),
     val maxCiphertextBytes: Int = 24 * 1024 + 64,
 

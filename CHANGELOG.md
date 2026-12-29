@@ -2,6 +2,14 @@
 
 What changed for the people who use iTantra, in a few plain lines per version. The newest version is on top.
 
+## 1.5 (not released yet)
+
+**New**
+- Messages and their "delivered" notes get through a longer line of phones, also when nobody walks around. Every phone may hand a message on to three others.
+
+**Fixed**
+- Phones in between let go of a message soon after it was delivered. Before, that could take an hour.
+
 ## 1.4 (not released yet)
 
 **New**

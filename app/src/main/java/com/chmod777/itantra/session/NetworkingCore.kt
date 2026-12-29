@@ -113,7 +113,12 @@ class NetworkingCore(
     fun start() {
         storeWatcher = scope.launch {
             dtn.events.collect { event ->
-                if (event is DtnEvent.StoreChanged) roundRequests.values.forEach { it.trySend(Unit) }
+                when (event) {
+                    is DtnEvent.StoreChanged -> roundRequests.values.forEach { it.trySend(Unit) }
+                    is DtnEvent.Arrived -> metrics.record("dtn_arrived", mapOf("kind" to if (event.receipt) "receipt" else "message", "through_phones" to event.through))
+                    is DtnEvent.HandedOn -> metrics.record("dtn_handed_on", mapOf("times" to event.times))
+                    else -> Unit
+                }
             }
         }
     }

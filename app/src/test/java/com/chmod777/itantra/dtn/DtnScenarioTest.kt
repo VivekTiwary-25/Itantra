@@ -341,20 +341,21 @@ class DtnScenarioTest {
         assertTrue(relay.copies(out.bundleId).isEmpty())
     }
 
+    /** Since 1.5 the budget of 4 copies no longer ends a chain: every phone may hand a message to 3 others, and never to more. */
     @Test
-    fun sprayAndWaitNeverExceedsBudgetAcrossRepeatedEncounters() {
-        val (vivek, _, rahul) = trustedPair()
+    fun handingOnNeverExceedsThreePerPhoneAcrossRepeatedEncounters() {
+        val (sender, _, receiver) = trustedPair()
         val relays = List(6) { Peer("r$it") }
-        val out = vivek.node.createMessage(rahul.identity.nodeId, "spray", "en")
-        // Vivek meets everyone, repeatedly; relays also meet each other.
-        repeat(2) { relays.forEach { meet(vivek, it) } }
+        val out = sender.node.createMessage(receiver.identity.nodeId, "spray", "en")
+        // The sender meets everyone, repeatedly; relays also meet each other.
+        repeat(2) { relays.forEach { meet(sender, it) } }
+        assertEquals("the sender stops after three", config.handOnLimit, relays.count { it.copies(out.bundleId).isNotEmpty() })
         for (i in relays.indices) for (j in relays.indices) if (i < j) meet(relays[i], relays[j])
-        repeat(2) { relays.forEach { meet(vivek, it) } }
-        val holders = (relays + vivek).filter { it.copies(out.bundleId).isNotEmpty() }
-        val totalTokens = holders.sumOf { it.tokens(out.bundleId) }
-        assertEquals(config.normalPrivateCopyBudget, totalTokens)
-        assertEquals(config.normalPrivateCopyBudget, holders.size)
-        assertTrue(holders.all { it.tokens(out.bundleId) == 1 })
+        repeat(2) { relays.forEach { meet(sender, it) } }
+        val all = relays + sender
+        assertTrue("everybody has one copy", all.all { it.copies(out.bundleId).size == 1 })
+        assertTrue(all.all { it.copies(out.bundleId).single().handedOn <= config.handOnLimit })
+        assertEquals("each copy was handed on once", relays.size, all.sumOf { it.copies(out.bundleId).single().handedOn })
     }
 
     @Test

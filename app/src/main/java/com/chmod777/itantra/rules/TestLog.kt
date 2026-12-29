@@ -14,7 +14,8 @@ object TestLog {
             "alert tone output kind why cause reason how state signal frame taken scanned by since_boot_ms for_ms ms " +
             "lang source chars audio_ms took_ms at " +
             "switch on " +
-            "tx rx dbm phy heard_ago_ms sent arrived waiting"
+            "tx rx dbm phy heard_ago_ms sent arrived waiting " +
+            "through_phones times"
         ).split(' ').toSet()
 
     /** `"name":value`, as [com.chmod777.itantra.metrics.JsonlMetricsRecorder] writes it. */

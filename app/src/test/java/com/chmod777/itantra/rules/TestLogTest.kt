@@ -45,6 +45,12 @@ class TestLogTest {
     }
 
     @Test
+    fun `how far a message came and how often it went on can be read from it`() {
+        val fields = ",\"kind\":\"message\",\"through_phones\":4,\"times\":2"
+        assertEquals(true, TestLog.line(event(fields), now)!!.endsWith("\"ev\":\"x\"$fields}"))
+    }
+
+    @Test
     fun `a range test can be read from it`() {
         val fields = ",\"link\":\"ble-c-1\",\"phy\":\"LONG\",\"rssi\":-91,\"heard_ago_ms\":1200,\"sent\":9,\"arrived\":7,\"waiting\":2"
         assertEquals(true, TestLog.line(event(fields), now)!!.endsWith("\"ev\":\"x\"$fields}"))

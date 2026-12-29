@@ -15,6 +15,7 @@ interface DtnStore {
     fun putBundle(bundle: StoredBundle)
     fun deleteBundle(storageKey: String)
     fun totalBundleBytes(): Long
+    fun bundleCount(): Int = allBundles().size
     fun bundleBytesFromPeerSession(peerSessionKey: String): Long
 
     // Seen (relay dedupe)

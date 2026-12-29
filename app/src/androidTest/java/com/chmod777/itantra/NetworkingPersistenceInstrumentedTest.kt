@@ -3,9 +3,11 @@ package com.chmod777.itantra
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chmod777.itantra.crypto.Primitives
+import com.chmod777.itantra.dtn.DeliveredMessage
 import com.chmod777.itantra.dtn.DeliveryState
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.dtn.DtnNode
+import com.chmod777.itantra.dtn.PendingSplit
 import com.chmod777.itantra.dtn.sqlite.NetDatabase
 import com.chmod777.itantra.identity.ContactQrCodec
 import com.chmod777.itantra.identity.KeyManager
@@ -63,6 +65,45 @@ class NetworkingPersistenceInstrumentedTest {
         // The relay-visible blob holds ciphertext only.
         assertTrue(!String(stored.immutableBytes, Charsets.ISO_8859_1).contains("persist me"))
         reopened.close()
+    }
+
+    /** Version 1.4 did not count how often a message was handed on. Nothing that it kept may get lost. */
+    @Test
+    fun anUpdateFromTheOldDatabaseKeepsMessagesContactsAndChats() {
+        context.deleteDatabase(dbName)
+        val clock: DtnClock = AndroidDtnClock(context)
+        val me = LocalIdentity.generate("me")
+        val friend = LocalIdentity.generate("friend")
+        fun contact(of: LocalIdentity, name: String) = TrustedContact.fromVerifiedCapsule(ContactQrCodec.decodeAndVerify(ContactQrCodec.encode(of.signedCapsule())), name, 0)
+        val old = openDb()
+        old.upsert(contact(friend, "Friend"))
+        val out = DtnNode(me, old, old, clock, config).createMessage(friend.nodeId, "on its way", "en")
+        val waiting = old.bundlesById(out.bundleId).single()
+        old.putBundle(waiting.copy(copyTokens = 2, hopCount = 1, pendingSplit = PendingSplit(1, "peer", 5, 6)))
+        old.putDelivered(DeliveredMessage(ByteArray(16) { 1 }, ByteArray(16) { 2 }, friend.nodeId, "en", "it is here", 1, 2))
+        old.writableDatabase.run {
+            val columns = "storage_key,bundle_id,immutable_blob,size,priority,copy_tokens,hop_count,age_base_ms,age_base_elapsed_ms,age_base_boot," +
+                "origin,source_peer,created_wall,last_updated,pending_tokens,pending_peer,pending_elapsed,pending_boot"
+            execSQL("CREATE TABLE before AS SELECT $columns FROM bundles")
+            execSQL("DROP TABLE bundles")
+            execSQL("ALTER TABLE before RENAME TO bundles")
+            version = 4
+        }
+        old.close()
+
+        repeat(2) { // The second time nothing is left to update.
+            openDb().use { db ->
+                assertEquals("Friend", db.all().single().localName)
+                assertEquals("on its way", db.outgoing(out.bundleId)!!.text)
+                assertEquals("it is here", db.allDelivered().single().text)
+                val stored = db.bundlesById(out.bundleId).single()
+                assertArrayEquals(waiting.immutableBytes, stored.immutableBytes)
+                assertEquals(listOf(2, 1, it), listOf(stored.copyTokens, stored.hopCount, stored.handedOn))
+                assertEquals(PendingSplit(1, "peer", 5, 6), stored.pendingSplit)
+                assertEquals(1, db.bundleCount())
+                db.putBundle(stored.copy(handedOn = 1))
+            }
+        }
     }
 
     /** A separate database file, so the app's real networking data is never touched. */

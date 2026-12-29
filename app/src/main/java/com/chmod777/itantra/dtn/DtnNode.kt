@@ -39,6 +39,10 @@ sealed interface DtnEvent {
     data class BundleStored(val bundleKeyShort: String, val origin: BundleOrigin, val tokens: Int, val hopCount: Int) : DtnEvent
     data class BundleRemoved(val bundleKeyShort: String, val reason: String) : DtnEvent
     data class Rejected(val reason: String) : DtnEvent
+    /** Something for this phone's owner arrived, [through] so many other phones; 0 is straight from the writer. */
+    data class Arrived(val receipt: Boolean, val through: Int) : DtnEvent
+    /** A message went on to one more phone that is not its receiver, now [times] in all. */
+    data class HandedOn(val times: Int) : DtnEvent
     data object StoreChanged : DtnEvent
 }
 
@@ -50,6 +54,8 @@ class SessionBudget(val peerSessionKey: String, private val windowMs: Long = 60_
     private val claimTimes = ArrayDeque<Long>()
     private val accepted = ArrayDeque<Pair<Long, Int>>()
     val outstandingWants = HashMap<String, WantMode>()
+    /** Copies sent to this phone over this connection that it has neither confirmed nor refused yet. */
+    val unconfirmed = HashSet<String>()
 
     /**
      * Rate limits over a sliding window, not lifetime caps: a BLE session can last hours,
@@ -182,6 +188,7 @@ class DtnNode(
 
     /** Bounded, non-expired, plaintext-free inventory (spec §24). */
     fun inventory(): List<BundleSummary> = synchronized(lock) {
+        val ample = spaceIsAmple()
         store.allBundles()
             .filter { !it.isExpired(clock) && store.tombstone(it.bundle.bundleId) == null }
             // Urgent first, then oldest first. Newest-first starved older messages for minutes
@@ -197,9 +204,38 @@ class DtnNode(
                     priority = it.bundle.priority,
                     remainingLifetimeMs = it.remainingLifetimeMs(clock),
                     payloadSize = it.bundle.ciphertext.size,
-                    copyTokens = router.availableTokens(it),
+                    copyTokens = router.tokensToOffer(withoutStalledSplit(it), roomy = ample && carriesFreely(it)),
                 )
             }
+    }
+
+    /** Handing on freely is for the time when there is plenty of room. */
+    private fun spaceIsAmple(): Boolean =
+        store.bundleCount() < config.maxStoredBundles * config.handOnWhileUsedBelow &&
+            store.totalBundleBytes() < config.maxStoredBytes * config.handOnWhileUsedBelow
+
+    /** With a low battery other people's messages keep to the copy budget. This phone's own go on. */
+    private fun carriesFreely(stored: StoredBundle) = carry == Carry.YES || stored.origin == BundleOrigin.LOCAL
+
+    /** A transfer that never came to an end holds up the others only for a moment. */
+    private fun withoutStalledSplit(stored: StoredBundle): StoredBundle {
+        val pending = stored.pendingSplit ?: return stored
+        val stalled = pending.bootCount != clock.bootCount() || clock.elapsedMs() - pending.startedElapsedMs > config.handOnRetryMs
+        return if (stalled) stored.copy(pendingSplit = null) else stored
+    }
+
+    /** The phone behind [budget] has the copy it was sent, or did not take it. */
+    private fun settleSplit(stored: StoredBundle, budget: SessionBudget, kept: Boolean) {
+        val sentHere = budget.unconfirmed.remove(stored.storageKey)
+        val settled = when {
+            stored.pendingSplit?.peerSessionKey == budget.peerSessionKey ->
+                if (kept) router.afterHandingOn(stored) else stored.copy(pendingSplit = null)
+            // It took so long that another phone was promised a copy meanwhile. Both count.
+            sentHere && kept -> stored.copy(handedOn = stored.handedOn + 1)
+            else -> return
+        }
+        store.putBundle(settled)
+        if (kept) emit(DtnEvent.HandedOn(settled.handedOn))
     }
 
     /** What to push and pull after receiving a peer's complete inventory. */
@@ -213,10 +249,7 @@ class DtnNode(
         for (summary in peerSummaries) {
             val storageKey = key(summary.bundleId, summary.ciphertextHash)
             // Reconcile an unacknowledged split: this same session peer now evidently holds the bundle (audit A).
-            store.bundle(storageKey)?.let { ours ->
-                val pending = ours.pendingSplit
-                if (pending != null && pending.peerSessionKey == budget.peerSessionKey) commitSplit(ours)
-            }
+            store.bundle(storageKey)?.let { settleSplit(it, budget, kept = true) }
             val tombstone = store.tombstone(summary.bundleId)
             if (tombstone != null) {
                 tombstones += TombstoneV1(tombstone.bundleId, tombstone.deletionSecret, remainingTombstoneMs(tombstone))
@@ -253,20 +286,21 @@ class DtnNode(
         for (stored in store.allBundles()) {
             if (stored.origin != BundleOrigin.RELAY || stored.isExpired(clock) || store.tombstone(stored.bundle.bundleId) != null) continue
             if (crypto.matchDestination(identity, added, stored.bundle) == null) continue
-            ingestAsDestination(stored.bundle, directPeer = null, ageMs = stored.age.effectiveAgeMs(clock)) { status, tombstones ->
+            ingestAsDestination(stored.bundle, directPeer = null, ageMs = stored.age.effectiveAgeMs(clock), through = stored.hopCount - 1) { status, tombstones ->
                 IngestResult(BundleAckFrame(stored.bundle.bundleId, stored.bundle.ciphertextHash, status), tombstones)
             }
         }
     }
 
-    private fun remainingTombstoneMs(record: TombstoneRecord) = (record.expiresAtWallMs - clock.wallMs()).coerceAtLeast(0)
+    /** This phone remembers it a little longer than a message lives, and other phones refuse a longer time than that. */
+    private fun remainingTombstoneMs(record: TombstoneRecord) = (record.expiresAtWallMs - clock.wallMs()).coerceIn(0, config.normalPrivateLifetimeMs)
 
     // ----------------------------------------------------------------- serving
 
     /**
      * Serves one WANT (spec §23, §25). A destination claim gets a delivery copy but
-     * never deletes our copy; a relay request gets floor(n/2) tokens, recorded as a
-     * pending split until the hop ACK arrives.
+     * never deletes our copy; a relay request gets what [SprayRouter] allows, recorded as
+     * a pending split until the hop ACK arrives.
      */
     fun serveWant(want: WantEntry, budget: SessionBudget): BundleFrame? = synchronized(lock) {
         val storageKey = key(want.bundleId, want.ciphertextHash)
@@ -282,14 +316,18 @@ class DtnNode(
                 BundleFrame(WantMode.DESTINATION, stored.immutableBytes, RelayState(0, stored.hopCount, ageMs))
             }
             WantMode.RELAY -> {
-                val give = router.tokensToGive(stored)
+                // Asked again by the same phone over a new connection: the last transfer to it broke off.
+                val brokeOff = stored.pendingSplit?.peerSessionKey == budget.peerSessionKey && storageKey !in budget.unconfirmed
+                val free = if (brokeOff) stored.copy(pendingSplit = null) else withoutStalledSplit(stored)
+                val give = router.tokensToGive(free, roomy = spaceIsAmple() && carriesFreely(stored))
                 if (give < 1) return null
                 try {
-                    store.putBundle(stored.copy(pendingSplit = PendingSplit(give, budget.peerSessionKey, clock.elapsedMs(), clock.bootCount())))
+                    store.putBundle(free.copy(pendingSplit = PendingSplit(give, budget.peerSessionKey, clock.elapsedMs(), clock.bootCount())))
                 } catch (_: RuntimeException) {
                     // A phone with no space at all. The message stays here, and the connection goes on: it may carry an SOS.
                     return null
                 }
+                budget.unconfirmed += storageKey
                 BundleFrame(WantMode.RELAY, stored.immutableBytes, RelayState(give, stored.hopCount, ageMs))
             }
         }
@@ -323,7 +361,7 @@ class DtnNode(
         }
 
         return when (frame.mode) {
-            WantMode.DESTINATION -> ingestAsDestination(bundle, budget.peerSessionKey.takeIf { frame.relayState.hopCount == 0 }, frame.relayState.accumulatedAgeMs, ::ack)
+            WantMode.DESTINATION -> ingestAsDestination(bundle, budget.peerSessionKey.takeIf { frame.relayState.hopCount == 0 }, frame.relayState.accumulatedAgeMs, frame.relayState.hopCount, ::ack)
             WantMode.RELAY -> ingestAsRelay(bundle, frame, budget, storageKey, ::ack)
         }
     }
@@ -366,7 +404,7 @@ class DtnNode(
      * Recipient processing (spec §26 + audit #1/#3/#4). Seen/delivered state is
      * written only after every cryptographic and identity check succeeds.
      */
-    private fun ingestAsDestination(bundle: PrivateBundleV1, directPeer: String?, ageMs: Long, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
+    private fun ingestAsDestination(bundle: PrivateBundleV1, directPeer: String?, ageMs: Long, through: Int, ack: (AckStatus, List<TombstoneV1>) -> IngestResult): IngestResult {
         val sender = crypto.matchDestination(identity, contacts.all(), bundle) ?: run {
             emit(DtnEvent.Rejected("destination tag does not match any trusted contact"))
             return ack(AckStatus.REJECTED, emptyList())
@@ -378,6 +416,9 @@ class DtnNode(
             return ack(AckStatus.REJECTED, emptyList())
         }
         val tombstone = TombstoneV1(bundle.bundleId, opened.deletionSecret, bundle.lifetimeMs)
+        if ((opened as? OpenedPayload.Message)?.message?.live?.signal.let { it == null || it == LiveSignal.SAY }) {
+            emit(DtnEvent.Arrived(receipt = opened is OpenedPayload.Receipt, through = through))
+        }
         store.transaction {
             store.putTombstone(TombstoneRecord(bundle.bundleId, opened.deletionSecret, clock.wallMs() + bundle.lifetimeMs))
             markSeen(bundle)
@@ -442,9 +483,7 @@ class DtnNode(
     /** Hop ACK handling. Only moves QUEUED → RELAYED; DELIVERED needs a verified receipt. */
     fun onAck(ack: BundleAckFrame, budget: SessionBudget) = synchronized(lock) {
         val stored = store.bundle(key(ack.bundleId, ack.ciphertextHash))
-        if (stored != null && stored.pendingSplit?.peerSessionKey == budget.peerSessionKey) {
-            if (ack.status == AckStatus.PERSISTED) commitSplit(stored) else store.putBundle(stored.copy(pendingSplit = null))
-        }
+        if (stored != null) settleSplit(stored, budget, kept = ack.status == AckStatus.PERSISTED)
         if (ack.status == AckStatus.PERSISTED || ack.status == AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT) {
             store.outgoing(ack.bundleId)?.let { outgoing ->
                 if (ack.status == AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT) emit(DtnEvent.HandedOver(outgoing.recipientNodeId.toHex(), budget.peerSessionKey))
@@ -455,10 +494,6 @@ class DtnNode(
                 }
             }
         }
-    }
-
-    private fun commitSplit(stored: StoredBundle) {
-        store.putBundle(stored.copy(copyTokens = router.tokensAfterCommit(stored), pendingSplit = null))
     }
 
     // -------------------------------------------------------------- tombstones

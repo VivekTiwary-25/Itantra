@@ -139,6 +139,32 @@ class ThreeNodeIntegrationTest {
         waitFor("all messages arrive afterwards", have = { "${asker.dtn.storedBundles().size} of ${helper.dtn.storedBundles().size}, ${helper.troubles} ${asker.troubles}" }) { asker.dtn.storedBundles().size == 60 }
     }
 
+    /** The carrier asks for help itself, while its own connection is busy with other people's messages. */
+    @Test
+    fun anSosDoesNotWaitBehindMessagesThatAreCarriedForOthers() = runBlocking<Unit> {
+        val writer = Node("W", ByteArray(8) { 1 })
+        val carrier = Node("V", ByteArray(8) { 2 })
+        val helper = Node("H", ByteArray(8) { 3 }, SosReceiving.NORMAL)
+        val far = Node("C", ByteArray(8) { 4 })
+        writer.trust(far)
+        repeat(60) { writer.dtn.createMessage(far.identity.nodeId, "message $it", "en") }
+        connect(writer, carrier)
+        waitFor("it carries them") { carrier.dtn.storedBundles().size == 60 }
+        val (a, b) = InMemoryPeerLink.pair(carrier.shortId, helper.shortId, config, attPayloadBytes = 500)
+        a.msPerFrame = 50
+        carrier.core.attach(a)
+        helper.core.attach(b)
+        waitFor("it hands them on") { helper.dtn.storedBundles().size >= 2 }
+        carrier.sos.startSos(null, "en")
+        val asked = System.nanoTime()
+        waitFor("the SOS arrives") { helper.sos.incomingOffers.value.isNotEmpty() }
+        val took = (System.nanoTime() - asked) / 1_000_000
+        println("SOS beside 60 carried messages: $took ms")
+        assertTrue("it took $took ms", took < 1_000)
+        assertTrue("messages still wait", helper.dtn.storedBundles().size < 40)
+        waitFor("all messages go on afterwards") { helper.dtn.storedBundles().size == 60 }
+    }
+
     @Test
     fun withoutAPassThereIsNoChatAndNoCarryingButAnSosStillWorks() = runBlocking<Unit> {
         val proven = java.util.concurrent.atomic.AtomicBoolean(false)

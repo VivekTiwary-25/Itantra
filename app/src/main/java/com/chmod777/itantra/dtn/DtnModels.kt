@@ -61,6 +61,8 @@ data class StoredBundle(
     val sourcePeerSessionKey: String?,
     val createdWallMs: Long,
     val pendingSplit: PendingSplit? = null,
+    /** How many other phones said that they keep a copy from here. */
+    val handedOn: Int = 0,
 ) {
     val storageKey: String get() = key(bundle.bundleId, bundle.ciphertextHash)
     val sizeBytes: Int get() = immutableBytes.size
@@ -69,7 +71,8 @@ data class StoredBundle(
     fun isExpired(clock: DtnClock): Boolean = age.effectiveAgeMs(clock) >= bundle.lifetimeMs
 
     override fun equals(other: Any?): Boolean = other is StoredBundle && storageKey == other.storageKey &&
-        copyTokens == other.copyTokens && hopCount == other.hopCount && pendingSplit == other.pendingSplit
+        copyTokens == other.copyTokens && hopCount == other.hopCount && pendingSplit == other.pendingSplit &&
+        handedOn == other.handedOn
 
     override fun hashCode(): Int = storageKey.hashCode()
 }
