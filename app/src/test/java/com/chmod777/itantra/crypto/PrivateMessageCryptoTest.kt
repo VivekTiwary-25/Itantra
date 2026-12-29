@@ -151,7 +151,7 @@ class PrivateMessageCryptoTest {
     fun ciphertextSizeIsBucketed() {
         // HPKE adds enc (32 B) + Poly1305 tag (16 B) to the padded plaintext.
         val allowedSizes = config.paddingBucketsBytes.map { it + 48 }.toSet()
-        val sizes = listOf(1, 2, 20, 60, 700, 3_000, 9_000).map { length ->
+        val sizes = listOf(1, 2, 20, 600, 700, 3_000, 9_000).map { length ->
             crypto.createMessage(vivek, trust(rahul), "a".repeat(length), "en", Priority.NORMAL, 0).bundle.ciphertext.size
         }
         assertTrue(sizes.toString(), sizes.all { it in allowedSizes })

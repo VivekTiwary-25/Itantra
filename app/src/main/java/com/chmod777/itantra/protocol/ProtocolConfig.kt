@@ -78,7 +78,12 @@ data class ProtocolConfig(
     val handOnMinLifetimeMs: Long = 60 * 60_000L,
     /** A phone that broke off a transfer and stays away holds up the others only this long. */
     val handOnRetryMs: Long = 60_000,
-    val paddingBucketsBytes: List<Int> = listOf(256, 1024, 4096, 16 * 1024, 24 * 1024),
+    /**
+     * What is inside a message is filled up to the next of these, so that nobody can see how long a text is. The first one
+     * is the largest that always goes through the air in one piece of 512 bytes: with 296, a message that is on its way for
+     * more than a minute needs two, because its age takes more room. Reading only checks the last one.
+     */
+    val paddingBucketsBytes: List<Int> = listOf(295, 512, 1024, 4096, 16 * 1024, 24 * 1024),
     val maxCiphertextBytes: Int = 24 * 1024 + 64,
 
     // --- DTN store / inventory (spec §24, §27, §31, §52) ---
