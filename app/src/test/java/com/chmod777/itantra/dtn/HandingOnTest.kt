@@ -322,6 +322,30 @@ class HandingOnTest {
     }
 
     @Test
+    fun aPhoneThatAskedTwiceGetsOneCopy() {
+        val sender = Phone("sender")
+        val receiver = Phone("receiver")
+        friends(sender, receiver)
+        val id = send(sender, receiver)
+        val hash = sender.store.bundlesById(id).single().bundle.ciphertextHash
+        val want = com.chmod777.itantra.protocol.WantEntry(id, hash, com.chmod777.itantra.protocol.WantMode.RELAY)
+        val asker = SessionBudget("asker")
+        assertTrue(sender.node.serveWant(want, asker) != null)
+        sender.node.onAck(BundleAckFrame(id, hash, com.chmod777.itantra.protocol.AckStatus.PERSISTED), asker)
+        assertNull(sender.node.serveWant(want, asker))
+        // The same when it says that it had it already, or when it lists it.
+        val quick = SessionBudget("quick")
+        assertTrue(sender.node.serveWant(want, quick) != null)
+        sender.node.onAck(BundleAckFrame(id, hash, com.chmod777.itantra.protocol.AckStatus.ALREADY_HAVE), quick)
+        assertNull(sender.node.serveWant(want, quick))
+        val lister = SessionBudget("lister")
+        sender.node.planEncounter(sender.node.inventory(), lister)
+        assertNull(sender.node.serveWant(want, lister))
+        assertEquals("only one was handed on", 1, sender.handedOn(id))
+        assertTrue("others still get it", sender.node.serveWant(want, SessionBudget("other")) != null)
+    }
+
+    @Test
     fun aCopyThatIsConfirmedLateCountsBesideTheNextOne() = runBlocking<Unit> {
         val sender = Phone("sender")
         val receiver = Phone("receiver")

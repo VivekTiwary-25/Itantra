@@ -84,9 +84,17 @@ class NetworkingPersistenceInstrumentedTest {
         old.writableDatabase.run {
             val columns = "storage_key,bundle_id,immutable_blob,size,priority,copy_tokens,hop_count,age_base_ms,age_base_elapsed_ms,age_base_boot," +
                 "origin,source_peer,created_wall,last_updated,pending_tokens,pending_peer,pending_elapsed,pending_boot"
-            execSQL("CREATE TABLE before AS SELECT $columns FROM bundles")
-            execSQL("DROP TABLE bundles")
-            execSQL("ALTER TABLE before RENAME TO bundles")
+            execSQL("ALTER TABLE bundles RENAME TO newer")
+            // As version 1.4 made it.
+            execSQL(
+                """CREATE TABLE bundles (storage_key TEXT PRIMARY KEY, bundle_id TEXT NOT NULL, immutable_blob BLOB NOT NULL,
+               size INTEGER NOT NULL, priority INTEGER NOT NULL, copy_tokens INTEGER NOT NULL, hop_count INTEGER NOT NULL,
+               age_base_ms INTEGER NOT NULL, age_base_elapsed_ms INTEGER NOT NULL, age_base_boot INTEGER NOT NULL,
+               origin TEXT NOT NULL, source_peer TEXT, created_wall INTEGER NOT NULL, last_updated INTEGER NOT NULL,
+               pending_tokens INTEGER, pending_peer TEXT, pending_elapsed INTEGER, pending_boot INTEGER)""",
+            )
+            execSQL("INSERT INTO bundles($columns) SELECT $columns FROM newer")
+            execSQL("DROP TABLE newer")
             version = 4
         }
         old.close()

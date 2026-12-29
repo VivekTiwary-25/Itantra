@@ -56,6 +56,15 @@ class SessionBudget(val peerSessionKey: String, private val windowMs: Long = 60_
     val outstandingWants = HashMap<String, WantMode>()
     /** Copies sent to this phone over this connection that it has neither confirmed nor refused yet. */
     val unconfirmed = HashSet<String>()
+    /** What this phone said it has. It may have asked before it got it from somebody else, or asked twice. */
+    private val has = HashSet<String>()
+
+    fun nowHas(storageKey: String, atMost: Int) {
+        if (has.size >= atMost) has.clear() // Only a saving: at worst something is sent once more, and refused.
+        has += storageKey
+    }
+
+    fun alreadyHas(storageKey: String) = storageKey in has
 
     /**
      * Rate limits over a sliding window, not lifetime caps: a BLE session can last hours,
@@ -248,6 +257,7 @@ class DtnNode(
         deliverHeldCopiesForNewContacts(contactList)
         for (summary in peerSummaries) {
             val storageKey = key(summary.bundleId, summary.ciphertextHash)
+            budget.nowHas(storageKey, atMost = 2 * config.maxStoredBundles)
             // Reconcile an unacknowledged split: this same session peer now evidently holds the bundle (audit A).
             store.bundle(storageKey)?.let { settleSplit(it, budget, kept = true) }
             val tombstone = store.tombstone(summary.bundleId)
@@ -316,6 +326,7 @@ class DtnNode(
                 BundleFrame(WantMode.DESTINATION, stored.immutableBytes, RelayState(0, stored.hopCount, ageMs))
             }
             WantMode.RELAY -> {
+                if (budget.alreadyHas(storageKey)) return null
                 // Asked again by the same phone over a new connection: the last transfer to it broke off.
                 val brokeOff = stored.pendingSplit?.peerSessionKey == budget.peerSessionKey && storageKey !in budget.unconfirmed
                 val free = if (brokeOff) stored.copy(pendingSplit = null) else withoutStalledSplit(stored)
@@ -482,7 +493,9 @@ class DtnNode(
 
     /** Hop ACK handling. Only moves QUEUED → RELAYED; DELIVERED needs a verified receipt. */
     fun onAck(ack: BundleAckFrame, budget: SessionBudget) = synchronized(lock) {
-        val stored = store.bundle(key(ack.bundleId, ack.ciphertextHash))
+        val storageKey = key(ack.bundleId, ack.ciphertextHash)
+        if (ack.status == AckStatus.PERSISTED || ack.status == AckStatus.ALREADY_HAVE) budget.nowHas(storageKey, atMost = 2 * config.maxStoredBundles)
+        val stored = store.bundle(storageKey)
         if (stored != null) settleSplit(stored, budget, kept = ack.status == AckStatus.PERSISTED)
         if (ack.status == AckStatus.PERSISTED || ack.status == AckStatus.ACCEPTED_AS_DESTINATION_ATTEMPT) {
             store.outgoing(ack.bundleId)?.let { outgoing ->

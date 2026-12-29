@@ -104,7 +104,13 @@ class NetDatabase(context: Context, private val config: ProtocolConfig, name: St
         }
         // Whoever is blocked already is blocked for SOS too, as before.
         if (oldVersion == 3) db.execSQL("ALTER TABLE blocks ADD COLUMN sos INTEGER NOT NULL DEFAULT 1")
-        if (oldVersion < 5) db.execSQL("ALTER TABLE bundles ADD COLUMN handed_on INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 5) countHandingOn(db)
+    }
+
+    /** An update that ends with an error would lock the user out of the app, so this one looks first. */
+    private fun countHandingOn(db: SQLiteDatabase) {
+        val columns = db.rawQuery("PRAGMA table_info(bundles)", null).use { c -> generateSequence { if (c.moveToNext()) c.str("name") else null }.toList() }
+        if (columns.isNotEmpty() && "handed_on" !in columns) db.execSQL("ALTER TABLE bundles ADD COLUMN handed_on INTEGER NOT NULL DEFAULT 0")
     }
 
     /** The contact's own columns are empty for somebody known only by the tag of their phone. */
