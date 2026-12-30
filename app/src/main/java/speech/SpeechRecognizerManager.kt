@@ -23,8 +23,9 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private val ctcLanguages = setOf("kn")
 
-    /** One model in memory. [fromApp]: its big weights are read inside the installed app. */
-    private class Loaded(val key: String, val language: String, val recognizer: OfflineRecognizer, val cores: Int, val fromApp: Boolean, val hints: Boolean) {
+    /** One model in memory. [fromApp]: its big weights are read inside the installed app. [early]: loaded before anybody spoke. */
+    private class Loaded(val key: String, val language: String, val recognizer: OfflineRecognizer, val cores: Int, val fromApp: Boolean, val hints: Boolean, val early: Boolean) {
+        var trying = false
         var hintsProven = false
     }
 
@@ -56,6 +57,8 @@ class SpeechRecognizerManager(private val context: Context) {
     // Not a low priority: the engine's own threads are started from here, and would stay that slow for good.
     private val worker by lazy { Executors.newSingleThreadScheduledExecutor { Thread(it, "speech ahead").apply { isDaemon = true } } }
     private val asked = AtomicBoolean()
+    /** True on the thread that loads a model early. */
+    private val loadsEarly = ThreadLocal<Boolean>()
     /** The next look at a model that nobody uses. Only touched by [worker]. */
     private var nextLook: ScheduledFuture<*>? = null
 
@@ -98,6 +101,7 @@ class SpeechRecognizerManager(private val context: Context) {
             asked.set(false)
             val may = earlyGuard.mayTry() && runCatching { wanted().isNotEmpty() }.getOrDefault(false)
             if (may) earlyGuard.begin()
+            loadsEarly.set(true)
             runCatching { shelf.ahead { if (!may) emptyList() else wanted().filter(::hasModel).map { modelKeyFor(it) + if (namesFor(it) != null) HINTS else "" } } }
                 .onFailure { Log.w(PERF_TAG, "early loading failed: ${it.javaClass.simpleName}") }
             if (may) earlyGuard.worked()
@@ -132,11 +136,17 @@ class SpeechRecognizerManager(private val context: Context) {
     private fun loadedNow(model: Loaded, tookMs: Long, ahead: Boolean) {
         onLoaded(ModelShelf.family(model.key), model.language, tookMs, model.cores, shelf.count, if (ahead) "ahead" else "sentence")
         lookIn(ModelShelf.IDLE_MS)
-        // Hears a second of hiss, so that no note of the guards is left behind when the app ends before the first sentence.
-        if (ahead) runCatching {
-            hear(model.recognizer, hiss(), 16_000, if (model.hints) runCatching { names() }.getOrNull()?.let(NameHints::line) else null)
-            worked(model)
-        }.onFailure { Log.w(PERF_TAG, "the first try failed: ${it.javaClass.simpleName}") }
+    }
+
+    /**
+     * Notes of the guards for a model that was loaded early are written only now that it hears for the first time. Until then
+     * [earlyGuard] watches alone: an app that is closed while it loads, or before anybody speaks, says nothing about hints or weights.
+     */
+    private fun tries(model: Loaded) {
+        if (!model.early || model.trying) return
+        model.trying = true
+        if (model.hints) hintGuard.begin()
+        if (model.fromApp) inApp.begin()
     }
 
     private fun worked(model: Loaded) {
@@ -238,7 +248,7 @@ class SpeechRecognizerManager(private val context: Context) {
                 Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
                 return null
             }
-            val place = if (files.weightsInApp) inApp.place(files.folder!!, files.parts[0]) ?: return unpackInstead(language, withHints, cores) else null
+            val place = if (files.weightsInApp) inApp.place(files.folder!!, files.parts[0], note = loadsEarly.get() != true) ?: return unpackInstead(language, withHints, cores) else null
             fromApp = place != null
             val paths = files.parts.map { it.absolutePath }.toMutableList()
             if (place != null) paths[0] = place.graph
@@ -273,7 +283,7 @@ class SpeechRecognizerManager(private val context: Context) {
         // Without its hints it is the ordinary one, and need not be loaded again as that.
         val modelKey = modelKeyFor(language) + if (hinted != null) HINTS else ""
         Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")
-        return Loaded(modelKey, language, recognizer, cores, fromApp, hints = hinted != null)
+        return Loaded(modelKey, language, recognizer, cores, fromApp, hints = hinted != null, early = loadsEarly.get() == true)
     }
 
     /** The weights cannot be read inside the app on this phone. They are unpacked from now on; an older model may help out meanwhile. */
@@ -310,7 +320,7 @@ class SpeechRecognizerManager(private val context: Context) {
                 made.writeText(wanted)
             }
         }
-        hintGuard.begin()
+        if (loadsEarly.get() != true) hintGuard.begin()
         OfflineRecognizer(
             assetManager = null,
             config = OfflineRecognizerConfig(
@@ -345,6 +355,7 @@ class SpeechRecognizerManager(private val context: Context) {
         val currentRecognizer = model.recognizer
         val loadMs = SystemClock.elapsedRealtime() - getStartMs
         val hints = if (contacts != null && model.hints) NameHints.line(contacts) else null
+        tries(model)
         val decodeStartMs = SystemClock.elapsedRealtime()
         val second = SecondTry(language, sampleRate, SystemClock::elapsedRealtime)
         val text = LongSound.pieces(samples, sampleRate).map { piece ->

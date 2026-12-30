@@ -28,8 +28,8 @@ internal class WeightsInApp(private val context: Context) {
         false // not in this build, or compressed
     }
 
-    /** Null when it cannot work here. */
-    fun place(folder: String, graph: File): Place? = try {
+    /** Null when it cannot work here. Without a [note], [begin] is to be called before the model hears for the first time. */
+    fun place(folder: String, graph: File, note: Boolean = true): Place? = try {
         val (app, start) = context.assets.openFd("${SpeechSetup.PACKED}/$folder/${ApkGraph.WEIGHTS}").use {
             File(Os.readlink("/proc/self/fd/${it.parcelFileDescriptor.fd}")) to it.startOffset
         }
@@ -38,13 +38,15 @@ internal class WeightsInApp(private val context: Context) {
         val out = File(context.filesDir, FOLDER).apply { mkdirs() }
         val made = File(out, "$folder-${graph.name}").apply { replaceWith(pointed) }
         val settings = File(out, "engine.txt").apply { replaceWith("SessionConfig.session.model_external_initializers_file_folder_path=${app.parent}\n".toByteArray()) }
-        synchronized(Companion) { if (!begun) guard.begin(); begun = true }
+        if (note) begin()
         Place(made.absolutePath, "cpu:${settings.absolutePath}")
     } catch (e: Exception) {
         Log.w(TAG, "weights cannot be read from the app: ${e.javaClass.simpleName}")
         failed()
         null
     }
+
+    fun begin() = synchronized(Companion) { if (!begun) guard.begin(); begun = true }
 
     fun worked() = synchronized(Companion) { if (!proven) guard.worked(); proven = true }
 
