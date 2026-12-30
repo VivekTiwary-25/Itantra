@@ -252,7 +252,8 @@ class BleGattClientLink(
     /** One long range packet can last longer than the pause between two meetings that is best for normal ones. */
     override fun onPhyKnown(phy: LinkPhy) {
         pace.onLongRange(clock.elapsedMs(), phy == LinkPhy.LONG)
-        setPace()
+        // Android may say this by itself while the connection is still being set up. Nothing must come between those steps.
+        if (state == PeerLink.State.READY) setPace()
     }
 
     private val pace = LinkPace(clock.elapsedMs())
@@ -263,7 +264,7 @@ class BleGattClientLink(
     }
 
     override fun onPieceReceived(bytes: Int, complete: Boolean) {
-        pace.onPiece(clock.elapsedMs(), bytes, complete)
+        pace.onPiece(clock.elapsedMs(), bytes - FragmentCodec.HEADER_BYTES, complete)
         setPace()
     }
 
