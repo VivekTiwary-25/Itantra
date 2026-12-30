@@ -11,6 +11,7 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 - Speech is ready sooner: the speech model of the last language is loaded quietly when the app opens, and right away when another language is chosen.
 - A page "Advanced" at the bottom of "Experimental". "Load speech at start" is on, for phones with little memory it can be turned off. "High performance" is off: it keeps both speech models in memory and uses more cores.
 - A phone with little free memory does not load speech early, and lets the model go while nobody speaks. When there is no room even for a sentence, the app says so.
+- "High power" is on at first now. Whoever moved the switch keeps their choice.
 
 **Fixed**
 - Phones in between let go of a message soon after it was delivered. Before, that could take an hour.

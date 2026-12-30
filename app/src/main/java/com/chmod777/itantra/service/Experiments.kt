@@ -39,7 +39,7 @@ object Experiments {
     val longRange = Experiment("long_range", normally = false)
 
     /** The signal by which this phone is found, sent with more power. */
-    val highPower = Experiment("high_power", normally = false)
+    val highPower = Experiment("high_power", normally = true)
 
     /** The English model is told the names of contacts and cities. */
     val nameHints = Experiment("name_hints", normally = true)
