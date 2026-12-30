@@ -27,16 +27,19 @@ class SpeechEngine(context: Context) {
     }
 
     fun forgetNameTrouble() = recognizerManager.forgetHintTrouble()
+    internal fun forgetEarlyTrouble() = recognizerManager.forgetEarlyTrouble()
 
     /** Loading early, and what it does. [languages]: the chosen one first, none when nothing is to be loaded now. */
     internal fun loadEarly(
         languages: () -> List<String>,
         speaking: () -> Boolean,
+        away: () -> Boolean,
         onLoaded: (kind: String, language: String, tookMs: Long, cores: Int, models: Int, by: String) -> Unit,
         onWritten: (language: String, audioMs: Long, tookMs: Long, cores: Int, models: Int) -> Unit,
         onMemory: (state: String, freeMb: Long, early: Boolean, why: String, peakMb: Long?) -> Unit,
     ) {
         recognizerManager.speaking = speaking
+        recognizerManager.away = away
         recognizerManager.onLoaded = onLoaded
         recognizerManager.onWritten = onWritten
         recognizerManager.onMemory = onMemory

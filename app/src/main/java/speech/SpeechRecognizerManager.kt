@@ -32,6 +32,8 @@ class SpeechRecognizerManager(private val context: Context) {
     @Volatile var languages: (() -> List<String>)? = null
     /** Somebody is speaking, although no sentence has arrived yet. */
     @Volatile var speaking: () -> Boolean = { false }
+    /** The app is in the background. */
+    @Volatile var away: () -> Boolean = { false }
     @Volatile var onLoaded: (kind: String, language: String, tookMs: Long, cores: Int, models: Int, by: String) -> Unit = { _, _, _, _, _, _ -> }
     @Volatile var onWritten: (language: String, audioMs: Long, tookMs: Long, cores: Int, models: Int) -> Unit = { _, _, _, _, _ -> }
     @Volatile var onMemory: (state: String, freeMb: Long, early: Boolean, why: String, peakMb: Long?) -> Unit = { _, _, _, _, _ -> }
@@ -70,6 +72,7 @@ class SpeechRecognizerManager(private val context: Context) {
 
     /** The switch was used. Whatever went wrong before is tried again. */
     fun forgetHintTrouble() = hintGuard.forget()
+    fun forgetEarlyTrouble() = earlyGuard.forget()
 
     private fun phone(): SpeechMemory.Phone {
         val manager = context.getSystemService(ActivityManager::class.java)
@@ -123,8 +126,7 @@ class SpeechRecognizerManager(private val context: Context) {
         if (shelf.count == 0) return
         if (phone().low) memoryIsLow(SpeechMemory.LetGo.ALL)
         // In the background a big app is the first that Android ends, and with it goes the SOS.
-        val away = !speaking() && languages?.invoke().isNullOrEmpty()
-        lookIn(shelf.letGoIdle(away) ?: ModelShelf.IDLE_MS)
+        lookIn(shelf.letGoIdle(away() && !speaking()) ?: ModelShelf.IDLE_MS)
     }
 
     private fun loadedNow(model: Loaded, tookMs: Long, ahead: Boolean) {
@@ -263,12 +265,9 @@ class SpeechRecognizerManager(private val context: Context) {
             OfflineRecognizer(assetManager = null, config = OfflineRecognizerConfig(modelConfig = modelConfig))
         } catch (e: Exception) {
             // With too little memory it says nothing about the weights inside the app.
-            if (!fromApp || phone().low) {
-                hintGuard.forget()
-                throw e
-            }
             // Then it was not the fault of the hints either.
-            hintGuard.forget()
+            if (withHints) hintGuard.forget()
+            if (!fromApp || phone().low) throw e
             return unpackInstead(language, withHints, cores)
         }
         // Without its hints it is the ordinary one, and need not be loaded again as that.

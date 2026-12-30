@@ -15,6 +15,7 @@ import com.chmod777.itantra.voice.DictationSession
 import com.chmod777.itantra.voice.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import speech.SpeechEngine
 import speech.SpeechFiles
@@ -35,6 +36,7 @@ internal object SpeechAhead {
         engine.loadEarly(
             languages = { if (inFront && isSetUp(app)) languages() else emptyList() },
             speaking = { CaptureSession.dictatingSinceMs != null || CaptureSession.isTranscribing || DictationSession.working > 0 || LiveSession.state.value is LiveState.Open },
+            away = { !inFront },
             onLoaded = { kind, language, tookMs, cores, models, by ->
                 NetworkingRuntime.metrics.record("speech_loaded", mapOf("kind" to kind, "lang" to language, "took_ms" to tookMs, "cores" to cores, "models" to models, "by" to by))
             },
@@ -47,6 +49,8 @@ internal object SpeechAhead {
         )
         engine.setSpeed(Experiments.loadAtStart.on.value, Experiments.highPerformance.on.value)
         scope.launch { combine(Experiments.loadAtStart.on, Experiments.highPerformance.on) { early, fast -> early to fast }.collect { (early, fast) -> engine.setSpeed(early, fast) } }
+        // Switched on again by hand: whatever went wrong before is tried again.
+        scope.launch { Experiments.loadAtStart.on.drop(1).collect { if (it) { engine.forgetEarlyTrouble(); engine.prepare() } } }
         scope.launch { SpeechSetup.settled.collect { if (it) engine.prepare() } }
 
         onChoice = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == LANGUAGE || key == INTRO_SEEN) engine.prepare() }
