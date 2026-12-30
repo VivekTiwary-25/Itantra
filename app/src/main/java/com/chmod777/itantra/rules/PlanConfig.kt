@@ -172,6 +172,8 @@ data class PlanConfig(
     val connectPauseSosMs: Long = 3 * SECOND,
     /** A connection that broke, but held at least this long, is made again at once. */
     val steadyLinkMs: Long = 1 * MINUTE,
+    /** What still arrives on an ended connection is counted, and the count is logged at most this often. */
+    val latePiecesEveryMs: Long = 1 * MINUTE,
 
     // --- Long range, see rules/LongRange. Only while its switch is on. ---
     /** The change takes less than a second. After this long without a word from Android, it is asked what is in use. */

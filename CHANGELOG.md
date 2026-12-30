@@ -11,6 +11,7 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 **Fixed**
 - Phones in between let go of a message soon after it was delivered. Before, that could take an hour.
 - Indian languages: when someone spoke and no text came, the recording is heard once more in two halves. Dictation says when it did not catch something, and goes on listening.
+- What still arrives on a leftover connection is thrown away at once.
 
 ## 1.4 (not released yet)
 

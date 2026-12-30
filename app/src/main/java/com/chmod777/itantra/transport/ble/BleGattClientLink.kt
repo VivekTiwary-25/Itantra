@@ -275,6 +275,7 @@ class BleGattClientLink(
     private fun closeLingering() {
         lingering -= this
         closeGatt()
+        onLetGo()
     }
 
     companion object {

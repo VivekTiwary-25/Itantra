@@ -7,6 +7,7 @@ import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.LinkFrame
 import com.chmod777.itantra.protocol.LinkFrameType
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.LatePieces
 import com.chmod777.itantra.rules.LinkPhy
 import com.chmod777.itantra.rules.LongRangeLink
 import com.chmod777.itantra.rules.PlanConfig
@@ -252,6 +253,8 @@ abstract class BleGattLinkCore(
 
     /** Android callback thread: raw fragment bytes arrived from the peer. */
     protected fun onFragmentReceived(bytes: ByteArray) {
+        // The spare one of two connections to a phone still gets everything that is meant for the other one.
+        if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return noteLatePieces(latePieces.onPiece(clock.elapsedMs()))
         heardAtMs = clock.elapsedMs()
         val result = synchronized(reassembler) { reassembler.accept(bytes, clock.elapsedMs()) }
         when (result) {
@@ -260,6 +263,15 @@ abstract class BleGattLinkCore(
             else -> Unit
         }
     }
+
+    private val latePieces = LatePieces(PlanConfig.DEFAULT)
+
+    private fun noteLatePieces(count: Int?) {
+        if (count != null) mark("late_pieces", mapOf("fragments" to count))
+    }
+
+    /** The Android object of an ended link is let go: nothing more will arrive on it. */
+    protected fun onLetGo() = noteLatePieces(latePieces.atEnd())
 
     private fun onFrame(frame: ByteArray) {
         val isHello = frame.isNotEmpty() && frame[0].toInt() == LinkFrameType.HELLO.wire
