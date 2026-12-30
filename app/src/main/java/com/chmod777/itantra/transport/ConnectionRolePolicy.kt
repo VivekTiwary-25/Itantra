@@ -72,11 +72,12 @@ class ConnectionRolePolicy(private val config: ProtocolConfig) {
 class ScanRestartLimiter(private val config: ProtocolConfig) {
     private val starts = ArrayDeque<Long>()
 
+    /** [urgent]: soon after the last start is fine too, but never more starts than Android allows. */
     @Synchronized
-    fun tryAcquire(nowMs: Long): Boolean {
+    fun tryAcquire(nowMs: Long, urgent: Boolean = false): Boolean {
         while (starts.isNotEmpty() && nowMs - starts.first() >= 30_000) starts.removeFirst()
         val last = starts.lastOrNull()
-        if (last != null && nowMs - last < config.minScanStartIntervalMs) return false
+        if (!urgent && last != null && nowMs - last < config.minScanStartIntervalMs) return false
         if (starts.size >= config.maxScanStartsPer30s) return false
         starts.addLast(nowMs)
         return true

@@ -185,6 +185,16 @@ class FragmentationTest {
     }
 
     @Test
+    fun anSosDoesNotWaitForTheScanThatWasStartedAMomentAgo() {
+        val limiter = ScanRestartLimiter(config)
+        assertTrue(limiter.tryAcquire(0))
+        assertTrue(!limiter.tryAcquire(1_000))
+        assertTrue(limiter.tryAcquire(1_000, urgent = true))
+        // Still never more than Android allows.
+        assertEquals(config.maxScanStartsPer30s, 2 + (1..10).count { limiter.tryAcquire(1_000L + it, urgent = true) })
+    }
+
+    @Test
     fun advertisementIsExactlyTenBytesAndStrict() {
         val payload = AdvertisementPayload(1, ByteArray(8) { it.toByte() })
         val encoded = payload.encode()

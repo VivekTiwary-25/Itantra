@@ -290,7 +290,8 @@ class BleLinkManager(
         doorOpen = silentCallers.doorOpen(signal.open && connecting.any { it in sosLinks }, now)
         if (doorOpen != doorBefore) metrics.record("door", mapOf("open" to doorOpen))
         if (next.signal != before.signal || payload() != advertised || doorOpen != doorBefore) startAdvertising()
-        if (next.listen != before.listen) startScan()
+        // An SOS must not wait because a quiet search was started again just now.
+        if (next.listen != before.listen) startScan(urgent = next.listen == Pace.FAST)
     }
 
     private fun startAdvertising() {
@@ -341,11 +342,11 @@ class BleLinkManager(
         startScan()
     }
 
-    private fun startScan() {
+    private fun startScan(urgent: Boolean = false) {
         synchronized(starting) {
             if (stopped) return
             val now = clock.elapsedMs()
-            if (!scanLimiter.tryAcquire(now)) {
+            if (!scanLimiter.tryAcquire(now, urgent)) {
                 metrics.record("scan_start_deferred", emptyMap())
                 scanDue = true
                 return
