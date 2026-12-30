@@ -22,6 +22,7 @@ import com.chmod777.itantra.rules.RadioPace
 import com.chmod777.itantra.rules.RetryPauses
 import com.chmod777.itantra.rules.SilentCallers
 import com.chmod777.itantra.rules.SosReceiving
+import com.chmod777.itantra.rules.searchIsQuiet
 import com.chmod777.itantra.sos.NearbyPhone
 import com.chmod777.itantra.sos.SosSignal
 import com.chmod777.itantra.transport.ConnectionRolePolicy
@@ -135,6 +136,10 @@ class BleLinkManager(
     @Volatile private var serverUp = false
     /** Android allows few scan starts, so one that came too soon is made up for later. */
     @Volatile private var scanDue = false
+    @Volatile private var scanStartedMs = clock.elapsedMs()
+    /** When any phone was last heard by the normal search, and by the one on long range. */
+    @Volatile private var normalHeardMs: Long? = null
+    @Volatile private var longHeardMs: Long? = null
 
     private val signalPauses = RetryPauses(plan.startPausesMs)
     private val serverPauses = RetryPauses(plan.startPausesMs)
@@ -319,12 +324,21 @@ class BleLinkManager(
     private fun keepLongRange(now: Long) {
         if (!longRange) return
         if (!longAdvertiser.running && now - longSignalTriedMs >= LONG_AGAIN_MS) startLongSignal()
-        if (longScanner.scanning || !scanner.scanning || scanDue || longScanTriedMs?.let { now - it < LONG_AGAIN_MS } == true) return
+        val quiet = longScanner.scanning && searchIsQuiet(now, longScanTriedMs ?: now, longHeardMs, plan)
+        if (longScanner.scanning && !quiet || !scanner.scanning || scanDue || longScanTriedMs?.let { now - it < LONG_AGAIN_MS } == true) return
         synchronized(starting) {
             if (stopped || !scanLimiter.tryAcquire(now)) return
+            if (quiet) metrics.record("scan_quiet", mapOf("how" to "long range", "heard_ago_ms" to longHeardMs?.let { now - it }))
             longScanTriedMs = now
             longScanner.start(::onHit)
         }
+    }
+
+    /** The old search goes on until the new one may start, and then one follows the other at once: an SOS needs it all the time. */
+    private fun restartQuietScan(now: Long) {
+        if (!searchIsQuiet(now, scanStartedMs, normalHeardMs, plan)) return
+        metrics.record("scan_quiet", mapOf("how" to "normal", "heard_ago_ms" to normalHeardMs?.let { now - it }))
+        startScan()
     }
 
     private fun startScan() {
@@ -337,12 +351,14 @@ class BleLinkManager(
                 return
             }
             scanDue = false
+            scanStartedMs = now
             scanner.start(pace.listen, onHit = ::onHit, onFailure = { publishStatus() })
         }
         publishStatus()
     }
 
     private fun onHit(hit: ScanHit) {
+        if (hit.coded) longHeardMs = clock.elapsedMs() else normalHeardMs = clock.elapsedMs()
         val id = hit.payload.shortId.toHex()
         if (hit.payload.shortId.contentEquals(localShortId) || id in SessionFaultInjection.outOfRange) return
         val now = clock.elapsedMs()
@@ -370,7 +386,7 @@ class BleLinkManager(
         if (neverAnswered.size > MAX_VISITS) neverAnswered.keys.retainAll(lastVisitMs.keys)
         server.sweep()
         links.values.forEach { it.sweepReassembly() }
-        if (!scanner.scanning || scanDue) startScan()
+        if (!scanner.scanning || scanDue) startScan() else restartQuietScan(now)
         refreshRadio()
         keepSignal(now)
         keepServer(now)

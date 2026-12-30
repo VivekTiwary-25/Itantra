@@ -13,6 +13,7 @@ What changed for the people who use iTantra, in a few plain lines per version. T
 - Indian languages: when someone spoke and no text came, the recording is heard once more in two halves. Dictation says when it did not catch something, and goes on listening.
 - What still arrives on a leftover connection is thrown away at once.
 - A phone that could not become visible, or could not let others connect, tries again after 3, 6, 12 and then every 30 seconds.
+- A search that has heard no phone for 2 minutes is started again.
 
 ## 1.4 (not released yet)
 
