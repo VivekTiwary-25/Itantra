@@ -33,7 +33,7 @@ class ModelShelfTest {
         @Volatile var forTwo = true
         @Volatile var gone = false
         override fun against(key: String, freed: List<String>, second: Boolean) = if (if (second) forTwo else forOne) null else "too little"
-        override fun hopeless(key: String) = gone
+        override fun hopeless(key: String, freed: List<String>) = gone
     }
 
     private val clock = AtomicLong(1_000_000)
@@ -219,6 +219,31 @@ class ModelShelfTest {
         clock.addAndGet(60 * 60_000)
         assertNull(shelf.letGoIdle())
         assertEquals(1, shelf.count)
+    }
+
+    @Test
+    fun `in the background an unused model goes after a minute, and a used one stays`() {
+        ahead("en")
+        clock.addAndGet(59_000)
+        assertEquals(1_000L, shelf.letGoIdle(away = true))
+        say("en")
+        clock.addAndGet(59_000)
+        assertEquals(1_000L, shelf.letGoIdle(away = true))
+        clock.addAndGet(1_000)
+        assertNull(shelf.letGoIdle(away = true))
+        assertEquals(0, shelf.count)
+        ahead("en")
+        assertEquals("back in front", 1, shelf.count)
+    }
+
+    /** Before, the one that worked was freed first, and then the new one was refused. */
+    @Test
+    fun `a refused sentence does not cost the model that was there`() {
+        assertEquals("en", say("en"))
+        memory.gone = true
+        cannotSay("ic-hi")
+        assertEquals(1, shelf.count)
+        assertEquals("en", say("en"))
     }
 
     @Test
@@ -445,10 +470,11 @@ class ModelShelfTest {
 
     @Test
     fun `a sentence is refused only when Android says so and the model does not fit`() {
-        assertFalse(SpeechMemory.hopeless("en", phone(100)))
-        assertFalse(SpeechMemory.hopeless("en", phone(520, low = true)))
-        assertTrue(SpeechMemory.hopeless("en", phone(519, low = true)))
-        assertFalse(SpeechMemory.hopeless("en", phone(600, lowRam = true)))
+        assertFalse(SpeechMemory.hopeless("en", emptyList(), phone(100)))
+        assertFalse(SpeechMemory.hopeless("en", emptyList(), phone(520, low = true)))
+        assertTrue(SpeechMemory.hopeless("en", emptyList(), phone(519, low = true)))
+        assertFalse("what goes makes room", SpeechMemory.hopeless("en", listOf("ic-hi"), phone(40, low = true)))
+        assertFalse(SpeechMemory.hopeless("en", emptyList(), phone(600, lowRam = true)))
     }
 
     @Test

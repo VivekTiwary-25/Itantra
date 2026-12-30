@@ -23,7 +23,7 @@ object SpeechMemory {
     }
 
     /** Only when Android itself says that memory is low, and the model does not fit either. Otherwise a sentence is always tried. */
-    fun hopeless(key: String, phone: Phone) = phone.low && phone.freeMb < needsMb(key)
+    fun hopeless(key: String, freed: List<String>, phone: Phone) = phone.low && phone.freeMb + freed.sumOf { needsMb(it) } < needsMb(key)
 
     enum class LetGo { NOTHING, UNUSED, ALL }
 

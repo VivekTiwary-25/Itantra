@@ -38,7 +38,7 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private val memory = object : ModelShelf.Memory {
         override fun against(key: String, freed: List<String>, second: Boolean) = SpeechMemory.against(key, freed, second, phone())
-        override fun hopeless(key: String) = SpeechMemory.hopeless(key, phone())
+        override fun hopeless(key: String, freed: List<String>) = SpeechMemory.hopeless(key, freed, phone())
     }
     private val shelf: ModelShelf<Loaded> = ModelShelf(
         load = { key, cores -> load(key, cores) },
@@ -65,6 +65,8 @@ class SpeechRecognizerManager(private val context: Context) {
     @Volatile var onSecondTry: (language: String, tried: Boolean, success: Boolean, tookMs: Long, audioMs: Long) -> Unit = { _, _, _, _, _ -> }
     private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), WeightsInApp.versionOf(context))
     private val inApp = WeightsInApp(context)
+    /** Nothing is loaded early any more after the engine has ended the app twice while doing that. Speaking still tries. */
+    private val earlyGuard = HintGuard(File(context.filesDir, "speech-ahead/trying"), WeightsInApp.versionOf(context))
 
     /** The switch was used. Whatever went wrong before is tried again. */
     fun forgetHintTrouble() = hintGuard.forget()
@@ -91,8 +93,11 @@ class SpeechRecognizerManager(private val context: Context) {
         if (!asked.compareAndSet(false, true)) return
         worker.execute {
             asked.set(false)
-            runCatching { shelf.ahead { wanted().filter(::hasModel).map { modelKeyFor(it) + if (namesFor(it) != null) HINTS else "" } } }
+            val may = earlyGuard.mayTry() && runCatching { wanted().isNotEmpty() }.getOrDefault(false)
+            if (may) earlyGuard.begin()
+            runCatching { shelf.ahead { if (!may) emptyList() else wanted().filter(::hasModel).map { modelKeyFor(it) + if (namesFor(it) != null) HINTS else "" } } }
                 .onFailure { Log.w(PERF_TAG, "early loading failed: ${it.javaClass.simpleName}") }
+            if (may) earlyGuard.worked()
         }
     }
 
@@ -117,7 +122,9 @@ class SpeechRecognizerManager(private val context: Context) {
     private fun look() {
         if (shelf.count == 0) return
         if (phone().low) memoryIsLow(SpeechMemory.LetGo.ALL)
-        lookIn(shelf.letGoIdle() ?: ModelShelf.IDLE_MS)
+        // In the background a big app is the first that Android ends, and with it goes the SOS.
+        val away = !speaking() && languages?.invoke().isNullOrEmpty()
+        lookIn(shelf.letGoIdle(away) ?: ModelShelf.IDLE_MS)
     }
 
     private fun loadedNow(model: Loaded, tookMs: Long, ahead: Boolean) {
@@ -125,7 +132,7 @@ class SpeechRecognizerManager(private val context: Context) {
         lookIn(ModelShelf.IDLE_MS)
         // Hears a second of hiss, so that no note of the guards is left behind when the app ends before the first sentence.
         if (ahead) runCatching {
-            hear(model.recognizer, hiss(), 16_000, if (model.hints) namesFor(model.language)?.let(NameHints::line) else null)
+            hear(model.recognizer, hiss(), 16_000, if (model.hints) runCatching { names() }.getOrNull()?.let(NameHints::line) else null)
             worked(model)
         }.onFailure { Log.w(PERF_TAG, "the first try failed: ${it.javaClass.simpleName}") }
     }
@@ -256,7 +263,10 @@ class SpeechRecognizerManager(private val context: Context) {
             OfflineRecognizer(assetManager = null, config = OfflineRecognizerConfig(modelConfig = modelConfig))
         } catch (e: Exception) {
             // With too little memory it says nothing about the weights inside the app.
-            if (!fromApp || phone().low) throw e
+            if (!fromApp || phone().low) {
+                hintGuard.forget()
+                throw e
+            }
             // Then it was not the fault of the hints either.
             hintGuard.forget()
             return unpackInstead(language, withHints, cores)

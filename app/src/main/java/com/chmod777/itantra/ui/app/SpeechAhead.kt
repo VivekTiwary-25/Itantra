@@ -8,8 +8,11 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Bundle
 import com.chmod777.itantra.MainActivity
+import com.chmod777.itantra.live.LiveState
 import com.chmod777.itantra.service.Experiments
 import com.chmod777.itantra.service.NetworkingRuntime
+import com.chmod777.itantra.voice.DictationSession
+import com.chmod777.itantra.voice.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -31,7 +34,7 @@ internal object SpeechAhead {
         choices = app.getSharedPreferences("ui_permissions", Context.MODE_PRIVATE)
         engine.loadEarly(
             languages = { if (inFront && isSetUp(app)) languages() else emptyList() },
-            speaking = { CaptureSession.dictatingSinceMs != null || CaptureSession.isTranscribing },
+            speaking = { CaptureSession.dictatingSinceMs != null || CaptureSession.isTranscribing || DictationSession.working > 0 || LiveSession.state.value is LiveState.Open },
             onLoaded = { kind, language, tookMs, cores, models, by ->
                 NetworkingRuntime.metrics.record("speech_loaded", mapOf("kind" to kind, "lang" to language, "took_ms" to tookMs, "cores" to cores, "models" to models, "by" to by))
             },

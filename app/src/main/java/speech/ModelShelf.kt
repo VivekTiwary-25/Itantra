@@ -32,8 +32,8 @@ class ModelShelf<M : Any>(
         /** Why [key] must not be loaded early, or as the [second] model, once those in [freed] are gone. Null: it may. */
         fun against(key: String, freed: List<String>, second: Boolean): String?
 
-        /** Not even a sentence can have this model now. */
-        fun hopeless(key: String): Boolean
+        /** Not even a sentence can have this model now, also when those in [freed] are gone. */
+        fun hopeless(key: String, freed: List<String>): Boolean
     }
 
     private class Slot<M>(val key: String, val model: M, val cores: Int, val early: Boolean, var used: Boolean)
@@ -165,9 +165,9 @@ class ModelShelf<M : Any>(
         }
     }
 
-    /** With [early] off, frees a model that was not used for a minute. Gives back after how long to look again, or null. */
-    fun letGoIdle(): Long? = lock.withLock {
-        if (early || slots.isEmpty()) return@withLock null
+    /** With [early] off, or with the app [away] in the background, frees models not used for a minute. Gives back after how long to look again, or null. */
+    fun letGoIdle(away: Boolean = false): Long? = lock.withLock {
+        if (early && !away || slots.isEmpty()) return@withLock null
         if (sentences.get() > 0) return@withLock IDLE_MS
         val left = usedAt + IDLE_MS - now()
         if (left > 0) return@withLock left
@@ -193,12 +193,14 @@ class ModelShelf<M : Any>(
     }
 
     private fun put(key: String, two: Boolean, keepOther: Boolean, ahead: Boolean): M? {
-        drop { !keepOther || family(it.key) == family(key) }
+        val going: (Slot<M>) -> Boolean = { !keepOther || family(it.key) == family(key) }
         val state = if (ahead) "ahead" else "sentence"
-        if (!ahead && memory.hopeless(key)) {
+        // Asked first: a sentence that is refused must not cost the model that is there.
+        if (!ahead && memory.hopeless(key, slots.filter(going).map { it.key })) {
             tell(state, false, "too little")
             throw SpeechNotLoaded()
         }
+        drop(going)
         val started = now()
         val model = try {
             load(key, cores(two))

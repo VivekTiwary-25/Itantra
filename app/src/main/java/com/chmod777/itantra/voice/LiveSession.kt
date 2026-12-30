@@ -245,11 +245,12 @@ internal object LiveSession {
         override fun onPieceStarted() = Unit
 
         override fun onPiece(text: String) {
+            if (text.isNotBlank() && mutableProblem.value == NO_MEMORY) mutableProblem.value = null
             if (text.isNotBlank() && isOpen()) say(text, language)
         }
 
         override fun onNoMemory() {
-            if (isOpen()) mutableProblem.value = "Not enough free memory for speech right now. You can listen, but not talk."
+            if (isOpen()) mutableProblem.value = NO_MEMORY
         }
 
         override fun onMicrophoneLost() {
@@ -262,4 +263,5 @@ internal object LiveSession {
 
     private fun bytes(hex: String) = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     private const val HOLD = "hold_to_talk"
+    private const val NO_MEMORY = "Not enough free memory for speech right now. You can listen, but not talk."
 }
