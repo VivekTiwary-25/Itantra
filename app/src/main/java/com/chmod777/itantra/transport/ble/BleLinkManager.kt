@@ -387,7 +387,7 @@ class BleLinkManager(
         if (neverAnswered.size > MAX_VISITS) neverAnswered.keys.retainAll(lastVisitMs.keys)
         server.sweep()
         links.values.forEach { it.sweepReassembly() }
-        if (!scanner.scanning || scanDue) startScan() else restartQuietScan(now)
+        if (!scanner.scanning || scanDue) startScan(urgent = scanDue && pace.listen == Pace.FAST) else restartQuietScan(now)
         refreshRadio()
         keepSignal(now)
         keepServer(now)
