@@ -167,6 +167,7 @@ class NetworkingCore(
             override val phy get() = secure.link.phy
             override val weCalled get() = secure.link.role == LinkRole.INITIATOR
             override suspend fun sendFrame(frame: ProtocolFrame) {
+                if (!frame.type.isRegular) secure.link.hurry(sos = frame.type.isSos)
                 secure.send(frame.encode())
                 if (frame.type.matters) health.onSent(urgent = frame.type.isSos)
             }
@@ -193,7 +194,8 @@ class NetworkingCore(
                 encounter.startRound(force = true)
                 while (true) {
                     // A store change or the periodic anti-entropy timer, whichever comes first.
-                    withTimeoutOrNull(config.periodicInventoryRoundMs) { rounds.receive() }
+                    val changed = withTimeoutOrNull(config.periodicInventoryRoundMs) { rounds.receive() } != null
+                    if (changed) secure.link.hurry(sos = false)
                     while (!encounter.startRound(everyMs = roundEveryMs())) delay(roundEveryMs())
                 }
             } catch (e: LinkClosedException) {
@@ -215,7 +217,9 @@ class NetworkingCore(
                 while (true) {
                     delay(config.linkTickMs)
                     val now = clock.elapsedMs()
-                    when (health.tick(now, maxOf(heardAtMs, secure.link.heardAtMs), features.any { it.mustWork(handle) })) {
+                    val mustWork = features.any { it.mustWork(handle) }
+                    if (mustWork) secure.link.hurry(sos = true)
+                    when (health.tick(now, maxOf(heardAtMs, secure.link.heardAtMs), mustWork)) {
                         LinkHealth.Step.NOTHING -> Unit
                         LinkHealth.Step.ASK -> {
                             val id = Primitives.randomBytes(ProbeFrame.PROBE_ID_BYTES)
@@ -264,6 +268,7 @@ class NetworkingCore(
                     if (++strikes >= config.maxMalformedFramesPerSession) throw SessionTerminatedException("too many malformed frames")
                     return@collect
                 }
+                if (frame.type.isSos) secure.link.hurry(sos = true)
                 handleEarly()
                 if (frame.needsPass && !mayTalk(handle.peerSessionKey)) {
                     // A bundle is only ever sent when this phone asked for it, and it asks nothing yet.
@@ -320,6 +325,8 @@ class NetworkingCore(
         val FrameType.isSos get() = name.startsWith("SOS_")
         /** Everything but an SOS, the pass itself, and the question whether this connection still works. */
         val ProtocolFrame.needsPass get() = type != FrameType.APP_PASS && !type.isSos && type != FrameType.PROBE_ECHO && !(this is ProbeFrame && hopsRemaining == 0)
+        /** These come by themselves all the time, so they do not make a connection fast. */
+        val FrameType.isRegular get() = this == FrameType.INVENTORY || this == FrameType.INVENTORY_END || this == FrameType.PROBE_ECHO
         /** Not worth a question of their own: an empty list is sent every half minute, and a probe is itself one. */
         val FrameType.matters get() = this != FrameType.INVENTORY_END && this != FrameType.PROBE && this != FrameType.PROBE_ECHO
     }

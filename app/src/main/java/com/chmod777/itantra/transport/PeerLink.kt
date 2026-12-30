@@ -67,6 +67,9 @@ interface PeerLink {
     /** How it sends now, as the radio reports it. */
     val phy: LinkPhy get() = LinkPhy.UNKNOWN
 
+    /** Something is about to be sent, or there is an SOS here, so this connection should be fast now. Never waits. */
+    fun hurry(sos: Boolean) = Unit
+
     /** What both phones said in the handshake. [both]: long range is switched on in each of them. */
     fun onLongRangeAgreed(both: Boolean) = Unit
 

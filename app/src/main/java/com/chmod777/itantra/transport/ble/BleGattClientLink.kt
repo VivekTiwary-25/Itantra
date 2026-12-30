@@ -13,7 +13,9 @@ import android.os.Build
 import com.chmod777.itantra.dtn.DtnClock
 import com.chmod777.itantra.metrics.MetricsSink
 import com.chmod777.itantra.protocol.ProtocolConfig
+import com.chmod777.itantra.rules.LinkPace
 import com.chmod777.itantra.rules.LinkPhy
+import com.chmod777.itantra.rules.LinkSpeed
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.LinkRole
@@ -193,7 +195,7 @@ class BleGattClientLink(
                 g.writeDescriptor(cccd)
             }
         }
-        g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        setPace()
     }
 
     /** Runs exactly one GATT operation and waits for its callback. */
@@ -249,12 +251,39 @@ class BleGattClientLink(
 
     /** One long range packet can last longer than the pause between two meetings that is best for normal ones. */
     override fun onPhyKnown(phy: LinkPhy) {
-        val wide = phy == LinkPhy.LONG
-        if (wide == widePauses) return
-        widePauses = wide
-        gatt?.requestConnectionPriority(if (wide) BluetoothGatt.CONNECTION_PRIORITY_BALANCED else BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        pace.onLongRange(clock.elapsedMs(), phy == LinkPhy.LONG)
+        setPace()
     }
-    private var widePauses = false
+
+    private val pace = LinkPace(clock.elapsedMs())
+
+    override fun hurry(sos: Boolean) {
+        pace.onNeeded(clock.elapsedMs(), sos)
+        setPace()
+    }
+
+    override fun onPieceReceived(bytes: Int, complete: Boolean) {
+        pace.onPiece(clock.elapsedMs(), bytes, complete)
+        setPace()
+    }
+
+    override fun tickPace(sos: Boolean, live: Boolean) {
+        pace.onTick(clock.elapsedMs(), greeting, sending, sos, live)
+        setPace()
+    }
+
+    /** Android answers nothing that matters here. When it refuses, for example because Bluetooth goes off, the next need asks again. */
+    private fun setPace() {
+        synchronized(pace) {
+            val g = gatt ?: return
+            if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return
+            val change = pace.next(clock.elapsedMs()) ?: return
+            val fast = change.speed == LinkSpeed.FAST
+            val ok = runCatching { g.requestConnectionPriority(if (fast) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }.getOrDefault(false)
+            pace.onAsked(clock.elapsedMs(), change, ok)
+            if (ok) mark("link_pace", mapOf("state" to if (fast) "fast" else "balanced", "why" to change.why))
+        }
+    }
 
     private fun closeGatt() {
         val g = gatt ?: return

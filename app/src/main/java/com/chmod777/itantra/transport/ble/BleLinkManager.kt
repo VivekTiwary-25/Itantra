@@ -392,6 +392,7 @@ class BleLinkManager(
         keepServer(now)
         keepLongRange(now)
         links.values.forEach { it.tickLongRange(longRange, longTrouble.mayAsk(it.peerSessionId.toHex(), now)) }
+        links.forEach { (id, link) -> link.tickPace(sos = signal.open || helping, live = id in kept) }
         maybeRotateShortId(now)
         val heard = observations.entries.filter { now - it.value.lastSeenMs < config.peerStaleMs }
         slots.ownSos = signal.open || helping

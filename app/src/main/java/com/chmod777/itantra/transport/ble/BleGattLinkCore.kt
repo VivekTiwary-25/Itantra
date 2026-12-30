@@ -120,6 +120,11 @@ abstract class BleGattLinkCore(
 
     protected open fun onPhyKnown(phy: LinkPhy) = Unit
 
+    /** Once a second. Only the phone that made the connection can say how fast it is, see rules/LinkPace. */
+    internal open fun tickPace(sos: Boolean, live: Boolean) = Unit
+    protected open fun onPieceReceived(bytes: Int, complete: Boolean) = Unit
+    protected val sending: Boolean get() = sendMutex.isLocked
+
     private val connectionSessionId = ByteBuffer.wrap(Primitives.randomBytes(4)).int
     private var nextFrameId = 0
     private val reassembler = FragmentReassembler(config)
@@ -257,6 +262,7 @@ abstract class BleGattLinkCore(
         if (state == PeerLink.State.CLOSED || state == PeerLink.State.FAILED) return noteLatePieces(latePieces.onPiece(clock.elapsedMs()))
         heardAtMs = clock.elapsedMs()
         val result = synchronized(reassembler) { reassembler.accept(bytes, clock.elapsedMs()) }
+        onPieceReceived(bytes.size, complete = result !is FragmentReassembler.Result.Pending)
         when (result) {
             is FragmentReassembler.Result.Complete -> onFrame(result.frame)
             is FragmentReassembler.Result.Rejected -> mark("fragment_rejected", mapOf("cause" to result.reason))
