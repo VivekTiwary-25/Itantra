@@ -42,10 +42,14 @@ class BleGattServer(
     private val localShortId: () -> ByteArray,
     private val onLinkReady: (BleGattServerLink) -> Unit,
 ) {
-    private var server: BluetoothGattServer? = null
+    @Volatile private var server: BluetoothGattServer? = null
     private var serverToClient: BluetoothGattCharacteristic? = null
     private val links = ConcurrentHashMap<String, BleGattServerLink>()
-    private val serviceAdded = CompletableDeferred<Boolean>()
+    /** A new one for each try, because it can be answered only once. */
+    @Volatile private var serviceAdded = CompletableDeferred<Boolean>()
+    /** Held while the server is opened or closed, so that none is left open after [stop]. */
+    private val opening = Any()
+    private var stopped = false
 
     /** READY links only. Pending entries may be phantoms (see onConnectionStateChange). */
     val activeLinkCount: Int get() = links.values.count { it.state == PeerLink.State.READY }
@@ -145,11 +149,37 @@ class BleGattServer(
         }
     }
 
-    /** Opens the server and registers the service. Returns false if Android refused. */
+    /** Opens the server and registers the service. Returns false if Android refused. Then it can be called again. */
     suspend fun start(): Boolean {
         val manager = context.getSystemService(BluetoothManager::class.java) ?: return false
-        val opened = manager.openGattServer(context, callback) ?: return false
-        server = opened
+        val added = CompletableDeferred<Boolean>()
+        serviceAdded = added
+        val opened = synchronized(opening) {
+            if (stopped) null else manager.openGattServer(context, callback)?.also { server = it }
+        } ?: return false
+        var ok = false
+        try {
+            ok = addService(opened, added)
+        } finally {
+            if (!ok) closeHalfOpened(opened)
+        }
+        return ok
+    }
+
+    /** Otherwise the next try would stand beside this one. Connections as such are left alone: this phone may have made them. */
+    private fun closeHalfOpened(opened: BluetoothGattServer) {
+        synchronized(opening) {
+            if (server === opened) {
+                server = null
+                links.values.toList().forEach { it.detachUnused("the server did not open") }
+                links.clear()
+            }
+            runCatching { opened.clearServices() }
+            runCatching { opened.close() }
+        }
+    }
+
+    private suspend fun addService(opened: BluetoothGattServer, added: CompletableDeferred<Boolean>): Boolean {
         val service = BluetoothGattService(GattProfile.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         service.addCharacteristic(
             BluetoothGattCharacteristic(
@@ -170,7 +200,7 @@ class BleGattServer(
         serverToClient = service.getCharacteristic(GattProfile.SERVER_TO_CLIENT_UUID)
         if (!opened.addService(service)) return false
         val ok = try {
-            withTimeout(config.gattOperationTimeoutMs) { serviceAdded.await() }
+            withTimeout(config.gattOperationTimeoutMs) { added.await() }
         } catch (_: TimeoutCancellationException) {
             false
         }
@@ -216,9 +246,12 @@ class BleGattServer(
     fun stop() {
         links.values.forEach { link -> scope.launch { link.close() } }
         links.clear()
-        runCatching { server?.clearServices() }
-        runCatching { server?.close() }
-        server = null
+        synchronized(opening) {
+            stopped = true
+            runCatching { server?.clearServices() }
+            runCatching { server?.close() }
+            server = null
+        }
     }
 }
 

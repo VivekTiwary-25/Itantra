@@ -25,19 +25,21 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
         data object Stopped : Status
         data object Starting : Status
         data object Advertising : Status
-        data class Failed(val reason: String) : Status
+        /** [forGood]: this phone cannot do it, so trying again is no use. */
+        data class Failed(val reason: String, val forGood: Boolean = false) : Status
     }
 
     @Volatile var status: Status = Status.Stopped
         private set
-    private var callback: AdvertiseCallback? = null
+    @Volatile private var callback: AdvertiseCallback? = null
 
     fun start(payload: AdvertisementPayload, pace: Pace, connectable: Boolean, highPower: Boolean, onStatus: (Status) -> Unit) {
         stop()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val advertiser = adapter?.bluetoothLeAdvertiser
         if (adapter == null || !adapter.isEnabled) return publish(Status.Failed("Bluetooth is off"), onStatus)
-        if (advertiser == null) return publish(Status.Failed("BLE advertising unsupported on this phone"), onStatus)
+        // Also null when Bluetooth went off just now, so that is asked once more.
+        if (advertiser == null) return publish(Status.Failed("BLE advertising unsupported on this phone", forGood = adapter.isEnabled), onStatus)
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(
                 when (pace) {
@@ -56,8 +58,14 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
             .addServiceData(ParcelUuid(GattProfile.SERVICE_UUID), payload.encode())
             .build()
         val cb = object : AdvertiseCallback() {
-            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) = publish(Status.Advertising, onStatus)
-            override fun onStartFailure(errorCode: Int) = publish(Status.Failed(describe(errorCode)), onStatus)
+            // A late answer to an earlier start says nothing about the one that counts now.
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                if (callback === this) publish(Status.Advertising, onStatus)
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                if (callback === this) publish(Status.Failed(describe(errorCode), errorCode in FOR_GOOD), onStatus)
+            }
         }
         callback = cb
         publish(Status.Starting, onStatus)
@@ -65,7 +73,8 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
             advertiser.startAdvertising(settings, data, cb)
         } catch (e: SecurityException) {
             publish(Status.Failed("missing Bluetooth advertise permission"), onStatus)
-        } catch (e: IllegalStateException) {
+        } catch (e: RuntimeException) {
+            // Mostly IllegalStateException, when Bluetooth goes off at this very moment.
             publish(Status.Failed("adapter not ready: ${e.message}"), onStatus)
         }
     }
@@ -90,6 +99,10 @@ class BleAdvertiser(private val context: Context, private val metrics: MetricsSi
         AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR -> "internal error"
         AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "advertising unsupported"
         else -> "error $errorCode"
+    }
+
+    private companion object {
+        val FOR_GOOD = setOf(AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE, AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED)
     }
 }
 
@@ -150,6 +163,11 @@ class BleScanner(private val context: Context, private val metrics: MetricsSink)
             true
         } catch (e: SecurityException) {
             lastError = "missing Bluetooth scan permission"
+            onFailure(lastError!!)
+            false
+        } catch (e: RuntimeException) {
+            // Mostly IllegalStateException, when Bluetooth goes off at this very moment.
+            lastError = "adapter not ready: ${e.message}"
             onFailure(lastError!!)
             false
         }

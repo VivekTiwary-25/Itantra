@@ -19,6 +19,7 @@ import com.chmod777.itantra.rules.TwoSignals
 import com.chmod777.itantra.rules.PlanConfig
 import com.chmod777.itantra.session.SessionFaultInjection
 import com.chmod777.itantra.rules.RadioPace
+import com.chmod777.itantra.rules.RetryPauses
 import com.chmod777.itantra.rules.SilentCallers
 import com.chmod777.itantra.rules.SosReceiving
 import com.chmod777.itantra.sos.NearbyPhone
@@ -28,6 +29,7 @@ import com.chmod777.itantra.transport.LinkClosedException
 import com.chmod777.itantra.transport.PeerLink
 import com.chmod777.itantra.transport.ScanRestartLimiter
 import com.chmod777.itantra.transport.SlidingWindowLimiter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -134,25 +136,71 @@ class BleLinkManager(
     /** Android allows few scan starts, so one that came too soon is made up for later. */
     @Volatile private var scanDue = false
 
+    private val signalPauses = RetryPauses(plan.startPausesMs)
+    private val serverPauses = RetryPauses(plan.startPausesMs)
+    /** Held while signalling or listening is started, so that two starts never mix and none comes after [stop]. */
+    private val starting = Any()
+    private var stopped = false
+
     private val mutablePeers = MutableStateFlow<List<ObservedPeer>>(emptyList())
     val peers: StateFlow<List<ObservedPeer>> = mutablePeers
     private val mutableStatus = MutableStateFlow(DiscoveryStatus("stopped", false, null, false, "", 0))
     val status: StateFlow<DiscoveryStatus> = mutableStatus
 
     suspend fun start() {
-        serverUp = server.start()
-        if (!serverUp) metrics.record("gatt_server_failed", emptyMap())
+        openServer()
         startAdvertising()
         startScan()
         tickJob = scope.launch {
+            var lastTrouble: String? = null
             while (isActive) {
-                tick()
+                // Everything here hangs on this one loop, so a bad round must not end it.
+                try {
+                    tick()
+                    lastTrouble = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val trouble = e.javaClass.simpleName
+                    if (trouble != lastTrouble) metrics.record("tick_failed", mapOf("cause" to trouble))
+                    lastTrouble = trouble
+                }
                 delay(1_000)
             }
         }
     }
 
+    private suspend fun openServer() {
+        serverUp = server.start()
+        if (serverUp) return serverPauses.worked()
+        metrics.record("gatt_server_failed", emptyMap())
+        serverPauses.failed(clock.elapsedMs())
+    }
+
+    /** Others can only connect to this phone while its server is open. Opening takes a while, so it has a job of its own. */
+    private fun keepServer(now: Long) {
+        if (serverUp || !serverPauses.begin(now)) return
+        scope.launch {
+            try {
+                openServer()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                metrics.record("gatt_server_failed", mapOf("cause" to e.javaClass.simpleName))
+                serverPauses.failed(clock.elapsedMs())
+            }
+        }
+    }
+
+    /** Only the normal signal. The one on long range is looked after in [keepLongRange]. */
+    private fun keepSignal(now: Long) {
+        if (advertiser.status is BleAdvertiser.Status.Failed && signalPauses.begin(now)) startAdvertising()
+    }
+
     fun stop() {
+        synchronized(starting) { stopped = true }
+        signalPauses.stop()
+        serverPauses.stop()
         tickJob?.cancel()
         scanner.stop()
         advertiser.stop()
@@ -241,23 +289,30 @@ class BleLinkManager(
     }
 
     private fun startAdvertising() {
-        val payload = payload()
-        advertised = payload
-        // A phone has room for only a few signals. The normal one always gets its place first.
-        longAdvertiser.stop()
-        advertiser.start(payload, pace.signal, doorOpen, highPower, ::onSignalStatus)
+        synchronized(starting) {
+            if (stopped) return
+            val payload = payload()
+            advertised = payload
+            // A phone has room for only a few signals. The normal one always gets its place first.
+            longAdvertiser.stop()
+            advertiser.start(payload, pace.signal, doorOpen, highPower, ::onSignalStatus)
+        }
     }
 
     private fun onSignalStatus(status: BleAdvertiser.Status) {
+        if (status == BleAdvertiser.Status.Advertising) signalPauses.worked()
+        if (status is BleAdvertiser.Status.Failed) signalPauses.failed(clock.elapsedMs(), status.forGood)
         if (longRange && status == BleAdvertiser.Status.Advertising) startLongSignal()
         publishStatus()
     }
 
     private fun startLongSignal() {
-        val payload = advertised ?: return
-        if (!longRange || advertiser.status != BleAdvertiser.Status.Advertising) return
-        longSignalTriedMs = clock.elapsedMs()
-        longAdvertiser.start(payload, pace.signal, doorOpen, highPower)
+        synchronized(starting) {
+            val payload = advertised ?: return
+            if (stopped || !longRange || advertiser.status != BleAdvertiser.Status.Advertising) return
+            longSignalTriedMs = clock.elapsedMs()
+            longAdvertiser.start(payload, pace.signal, doorOpen, highPower)
+        }
     }
 
     /** Once, and again after a failure. Android allows an app few scan starts, and the normal one goes first. */
@@ -265,19 +320,25 @@ class BleLinkManager(
         if (!longRange) return
         if (!longAdvertiser.running && now - longSignalTriedMs >= LONG_AGAIN_MS) startLongSignal()
         if (longScanner.scanning || !scanner.scanning || scanDue || longScanTriedMs?.let { now - it < LONG_AGAIN_MS } == true) return
-        if (!scanLimiter.tryAcquire(now)) return
-        longScanTriedMs = now
-        longScanner.start(::onHit)
+        synchronized(starting) {
+            if (stopped || !scanLimiter.tryAcquire(now)) return
+            longScanTriedMs = now
+            longScanner.start(::onHit)
+        }
     }
 
     private fun startScan() {
-        if (!scanLimiter.tryAcquire(clock.elapsedMs())) {
-            metrics.record("scan_start_deferred", emptyMap())
-            scanDue = true
-            return
+        synchronized(starting) {
+            if (stopped) return
+            val now = clock.elapsedMs()
+            if (!scanLimiter.tryAcquire(now)) {
+                metrics.record("scan_start_deferred", emptyMap())
+                scanDue = true
+                return
+            }
+            scanDue = false
+            scanner.start(pace.listen, onHit = ::onHit, onFailure = { publishStatus() })
         }
-        scanDue = false
-        scanner.start(pace.listen, onHit = ::onHit, onFailure = { publishStatus() })
         publishStatus()
     }
 
@@ -311,6 +372,8 @@ class BleLinkManager(
         links.values.forEach { it.sweepReassembly() }
         if (!scanner.scanning || scanDue) startScan()
         refreshRadio()
+        keepSignal(now)
+        keepServer(now)
         keepLongRange(now)
         links.values.forEach { it.tickLongRange(longRange, longTrouble.mayAsk(it.peerSessionId.toHex(), now)) }
         maybeRotateShortId(now)

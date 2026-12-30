@@ -172,6 +172,8 @@ data class PlanConfig(
     val connectPauseSosMs: Long = 3 * SECOND,
     /** A connection that broke, but held at least this long, is made again at once. */
     val steadyLinkMs: Long = 1 * MINUTE,
+    /** Before this phone tries again to become visible, or to let others connect, after Android refused. */
+    val startPausesMs: List<Long> = listOf(3 * SECOND, 6 * SECOND, 12 * SECOND, 30 * SECOND),
     /** What still arrives on an ended connection is counted, and the count is logged at most this often. */
     val latePiecesEveryMs: Long = 1 * MINUTE,
 
