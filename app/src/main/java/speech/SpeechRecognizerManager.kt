@@ -25,6 +25,8 @@ class SpeechRecognizerManager(private val context: Context) {
     @Volatile var names: () -> List<String>? = { null }
     /** Tells how hints went when the model was loaded with them: whether they work, and how long loading took. Never a name. */
     @Volatile var onHints: (ok: Boolean, tookMs: Long) -> Unit = { _, _ -> }
+    /** Tells when the Indian model gave no text: whether it was heard again, and whether that gave some. Never the text. */
+    @Volatile var onSecondTry: (language: String, tried: Boolean, success: Boolean, tookMs: Long, audioMs: Long) -> Unit = { _, _, _, _, _ -> }
     private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), WeightsInApp.versionOf(context))
     private val inApp = WeightsInApp(context)
     private var fromApp = false
@@ -234,9 +236,11 @@ class SpeechRecognizerManager(private val context: Context) {
         val loadMs = SystemClock.elapsedRealtime() - getStartMs
         val hints = if (contacts != null && hintsLoaded) NameHints.line(contacts) else null
         val decodeStartMs = SystemClock.elapsedRealtime()
+        val second = SecondTry(language, sampleRate, SystemClock::elapsedRealtime)
         val text = LongSound.pieces(samples, sampleRate).map { piece ->
-            hear(currentRecognizer, if (piece.count() == samples.size) samples else samples.copyOfRange(piece.first, piece.last + 1), sampleRate, hints)
+            second.hear(if (piece.count() == samples.size) samples else samples.copyOfRange(piece.first, piece.last + 1)) { hear(currentRecognizer, it, sampleRate, hints) }
         }.filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+        if (second.silent) onSecondTry(language, second.tried, second.success, second.tookMs, audioMs)
         if (hintsLoaded && !hintsProven) {
             hintsProven = true
             hintGuard.worked()

@@ -74,6 +74,9 @@ internal object CaptureSession {
             engine.expectNames({ if (Experiments.nameHints.on.value) NetworkingRuntime.database.all().map { it.localName } else null }) { ok, tookMs ->
                 NetworkingRuntime.metrics.record("name_hints", mapOf("ok" to ok, "took_ms" to tookMs))
             }
+            engine.onSecondTry { language, tried, success, tookMs, audioMs ->
+                NetworkingRuntime.metrics.record("second_try", mapOf("lang" to language, "on" to tried, "success" to success, "took_ms" to tookMs, "audio_ms" to audioMs))
+            }
             scope.launch { Experiments.nameHints.on.drop(1).collect { engine.forgetNameTrouble() } }
         }
     }

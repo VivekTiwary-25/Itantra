@@ -283,7 +283,8 @@ internal fun ComposerScreen(
                 )
             }
 
-            DictationSession.error?.let { problem ->
+            val problem = DictationSession.error ?: if (DictationSession.missed) CaptureError.NOTHING_HEARD else null
+            if (problem != null) {
                 CaptureErrorStrip(problem, onAction = { DictationSession.error = null }, modifier = Modifier.padding(horizontal = 20.dp).padding(top = 8.dp))
             }
             DictationLine(

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.chmod777.itantra.LATENCY_TAG
+import com.chmod777.itantra.SAMPLE_RATE_HZ
 import com.chmod777.itantra.service.AlertCenter
 import com.chmod777.itantra.service.NetworkingRuntime
 import com.chmod777.itantra.ui.app.CaptureSession
@@ -14,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import speech.SecondTry
 
 /**
  * The open microphone with the speech model behind it, for dictation and for a live session. One
@@ -26,6 +28,8 @@ internal object Ears {
         fun onPieceStarted()
         /** [text] is empty when it was only noise. */
         fun onPiece(text: String)
+        /** Someone clearly spoke, but no text came of it. An empty [onPiece] follows. */
+        fun onSpeechMissed() = Unit
         fun onMicrophoneLost()
     }
 
@@ -48,7 +52,12 @@ internal object Ears {
                 NetworkingRuntime.metrics.record(
                     "piece_heard", mapOf("lang" to spoken.language, "audio_ms" to spoken.samples.size / 16, "took_ms" to SystemClock.elapsedRealtime() - started, "chars" to text.length),
                 )
-                withContext(Dispatchers.Main) { spoken.owner.onPiece(if (heardNothing(text)) "" else text) }
+                val nothing = heardNothing(text)
+                val missed = nothing && SecondTry.hasSpeech(FloatArray(spoken.samples.size) { spoken.samples[it] / 32768f }, SAMPLE_RATE_HZ)
+                withContext(Dispatchers.Main) {
+                    if (missed) spoken.owner.onSpeechMissed()
+                    spoken.owner.onPiece(if (nothing) "" else text)
+                }
             }
         }
     }

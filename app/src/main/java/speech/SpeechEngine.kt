@@ -21,6 +21,11 @@ class SpeechEngine(context: Context) {
         recognizerManager.onHints = onLoaded
     }
 
+    /** Told when a recording gave no text at first. Never a text. */
+    fun onSecondTry(told: (language: String, tried: Boolean, success: Boolean, tookMs: Long, audioMs: Long) -> Unit) {
+        recognizerManager.onSecondTry = told
+    }
+
     fun forgetNameTrouble() = recognizerManager.forgetHintTrouble()
 
     fun transcribe(wavFilePath: String, languageCode: String): String {

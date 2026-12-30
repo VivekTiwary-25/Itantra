@@ -25,7 +25,7 @@ object LongSound {
     }
 
     /** The middle of the quietest [width] samples between [from] and [to]. */
-    private fun quietest(samples: FloatArray, from: Int, to: Int, width: Int): Int {
+    internal fun quietest(samples: FloatArray, from: Int, to: Int, width: Int): Int {
         var best = to
         var least = Double.MAX_VALUE
         var at = from

@@ -40,6 +40,9 @@ internal object DictationSession : Ears.Owner {
     var working by mutableStateOf(0)
         private set
     var error by mutableStateOf<CaptureError?>(null)
+    /** The last thing said gave no text. Listening goes on, so this is no [error]. */
+    var missed by mutableStateOf(false)
+        private set
 
     val text: String get() = dictation.text
     val unsure: List<IntRange> get() = dictation.unsure
@@ -83,6 +86,7 @@ internal object DictationSession : Ears.Owner {
         stop()
         working = 0
         error = null
+        missed = false
         active = false
         dictation = next
         changes++
@@ -127,6 +131,7 @@ internal object DictationSession : Ears.Owner {
 
     fun edited(text: String) {
         active = false
+        missed = false
         dictation.onEdited(text)
         stop()
         changes++
@@ -141,6 +146,7 @@ internal object DictationSession : Ears.Owner {
 
     override fun onSpeaking(speaking: Boolean) {
         this.speaking = speaking && listening
+        if (this.speaking) missed = false
         dictation.onVoice(speaking, SystemClock.elapsedRealtime())
         changes++
     }
@@ -150,10 +156,16 @@ internal object DictationSession : Ears.Owner {
         dictation.onPieceStarted()
     }
 
+    override fun onSpeechMissed() {
+        // Not for a message that is gone, or that the user is typing in by now.
+        if (working > 0 && active) missed = true
+    }
+
     override fun onPiece(text: String) {
         // From a message that has been sent or thrown away since.
         if (working == 0) return
         working--
+        if (text.isNotBlank()) missed = false
         dictation.onPieceHeard(text, emptyList(), SystemClock.elapsedRealtime())
         changes++
     }
