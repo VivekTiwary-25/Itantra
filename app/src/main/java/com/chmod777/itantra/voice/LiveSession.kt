@@ -248,6 +248,10 @@ internal object LiveSession {
             if (text.isNotBlank() && isOpen()) say(text, language)
         }
 
+        override fun onNoMemory() {
+            if (isOpen()) mutableProblem.value = "Not enough free memory for speech right now. You can listen, but not talk."
+        }
+
         override fun onMicrophoneLost() {
             if (talk !== this) return
             talk = null

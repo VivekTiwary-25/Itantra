@@ -28,6 +28,30 @@ class SpeechEngine(context: Context) {
 
     fun forgetNameTrouble() = recognizerManager.forgetHintTrouble()
 
+    /** Loading early, and what it does. [languages]: the chosen one first, none when nothing is to be loaded now. */
+    internal fun loadEarly(
+        languages: () -> List<String>,
+        speaking: () -> Boolean,
+        onLoaded: (kind: String, language: String, tookMs: Long, cores: Int, models: Int, by: String) -> Unit,
+        onWritten: (language: String, audioMs: Long, tookMs: Long, cores: Int, models: Int) -> Unit,
+        onMemory: (state: String, freeMb: Long, early: Boolean, why: String, peakMb: Long?) -> Unit,
+    ) {
+        recognizerManager.speaking = speaking
+        recognizerManager.onLoaded = onLoaded
+        recognizerManager.onWritten = onWritten
+        recognizerManager.onMemory = onMemory
+        recognizerManager.languages = languages
+    }
+
+    /** The two switches: "Load speech at start" and "High performance". */
+    internal fun setSpeed(early: Boolean, fast: Boolean) = recognizerManager.setSpeed(early, fast)
+
+    /** The front, the language or the files have changed. Returns at once. */
+    internal fun prepare() = recognizerManager.prepare()
+    internal fun memoryIsLow(what: SpeechMemory.LetGo) = recognizerManager.memoryIsLow(what)
+    /** Both languages were wanted in memory, and only one has room. */
+    internal val oneKept get() = recognizerManager.oneKept
+
     fun transcribe(wavFilePath: String, languageCode: String): String {
         val (samples, sampleRate) = readWavAsFloatArray(wavFilePath)
         return recognize(samples, sampleRate, languageCode)
@@ -37,8 +61,8 @@ class SpeechEngine(context: Context) {
     fun transcribe(samples: ShortArray, languageCode: String): String =
         recognize(FloatArray(samples.size) { samples[it] / 32768.0f }, 16_000, languageCode)
 
-    /** One at a time: changing the language frees the model that another thread may be using. */
-    internal fun recognize(samples: FloatArray, sampleRate: Int, languageCode: String): String = synchronized(recognizerManager) {
+    /** One at a time: changing the language frees the model that another thread may be using. Throws [SpeechNotLoaded]. */
+    internal fun recognize(samples: FloatArray, sampleRate: Int, languageCode: String): String = recognizerManager.sentence {
         recognizerManager.recognizeAudio(
             samples = samples,
             sampleRate = sampleRate,

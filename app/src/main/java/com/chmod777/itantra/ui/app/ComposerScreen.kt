@@ -213,6 +213,8 @@ internal fun ComposerScreen(
         if (DictationSession.working > 0) return@LaunchedEffect
         sendWhenDone = false
         if (DictationSession.active) onDraftChange(DictationSession.text)
+        // Something that was said is missing, so the user looks at it first.
+        if (DictationSession.error == CaptureError.NO_MEMORY) return@LaunchedEffect
         if (DictationSession.active && DictationSession.text.isBlank()) {
             DictationSession.error = CaptureError.NOTHING_HEARD
             return@LaunchedEffect

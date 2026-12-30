@@ -1,5 +1,6 @@
 package speech
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -10,6 +11,10 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SpeechRecognizerManager(private val context: Context) {
 
@@ -18,8 +23,39 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private val ctcLanguages = setOf("kn")
 
-    private var currentModelKey = ""
-    private var recognizer: OfflineRecognizer? = null
+    /** One model in memory. [fromApp]: its big weights are read inside the installed app. */
+    private class Loaded(val key: String, val language: String, val recognizer: OfflineRecognizer, val cores: Int, val fromApp: Boolean, val hints: Boolean) {
+        var hintsProven = false
+    }
+
+    /** Languages to load early, the chosen one first, and none when it is not the time for it. Null: this manager never loads early. */
+    @Volatile var languages: (() -> List<String>)? = null
+    /** Somebody is speaking, although no sentence has arrived yet. */
+    @Volatile var speaking: () -> Boolean = { false }
+    @Volatile var onLoaded: (kind: String, language: String, tookMs: Long, cores: Int, models: Int, by: String) -> Unit = { _, _, _, _, _, _ -> }
+    @Volatile var onWritten: (language: String, audioMs: Long, tookMs: Long, cores: Int, models: Int) -> Unit = { _, _, _, _, _ -> }
+    @Volatile var onMemory: (state: String, freeMb: Long, early: Boolean, why: String, peakMb: Long?) -> Unit = { _, _, _, _, _ -> }
+
+    private val memory = object : ModelShelf.Memory {
+        override fun against(key: String, freed: List<String>, second: Boolean) = SpeechMemory.against(key, freed, second, phone())
+        override fun hopeless(key: String) = SpeechMemory.hopeless(key, phone())
+    }
+    private val shelf: ModelShelf<Loaded> = ModelShelf(
+        load = { key, cores -> load(key, cores) },
+        free = { it.recognizer.release() },
+        keyOf = { it.key },
+        now = SystemClock::elapsedRealtime,
+        memory = memory,
+        onLoaded = { model, tookMs, ahead -> loadedNow(model, tookMs, ahead) },
+        tell = { state, early, why -> onMemory(state, phone().freeMb, early, why, peakMb()) },
+    )
+    val oneKept get() = shelf.oneKept
+
+    // Not a low priority: the engine's own threads are started from here, and would stay that slow for good.
+    private val worker by lazy { Executors.newSingleThreadScheduledExecutor { Thread(it, "speech ahead").apply { isDaemon = true } } }
+    private val asked = AtomicBoolean()
+    /** The next look at a model that nobody uses. Only touched by [worker]. */
+    private var nextLook: ScheduledFuture<*>? = null
 
     /** The names in the user's contacts, asked anew for every recording. Null: hints are switched off. */
     @Volatile var names: () -> List<String>? = { null }
@@ -29,12 +65,83 @@ class SpeechRecognizerManager(private val context: Context) {
     @Volatile var onSecondTry: (language: String, tried: Boolean, success: Boolean, tookMs: Long, audioMs: Long) -> Unit = { _, _, _, _, _ -> }
     private val hintGuard = HintGuard(File(context.filesDir, "name-hints/trying"), WeightsInApp.versionOf(context))
     private val inApp = WeightsInApp(context)
-    private var fromApp = false
-    private var hintsLoaded = false
-    private var hintsProven = false
 
     /** The switch was used. Whatever went wrong before is tried again. */
     fun forgetHintTrouble() = hintGuard.forget()
+
+    private fun phone(): SpeechMemory.Phone {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        return SpeechMemory.Phone(info.availMem shr 20, info.threshold shr 20, info.lowMemory, manager.isLowRamDevice)
+    }
+
+    private fun peakMb(): Long? = runCatching { SpeechMemory.peakMb(File("/proc/self/status").readLines()) }.getOrNull()
+
+    /** See [ModelShelf.early] and [ModelShelf.fast]. */
+    fun setSpeed(early: Boolean, fast: Boolean) {
+        shelf.early = early
+        shelf.fast = fast
+        prepare()
+        lookIn(0)
+    }
+
+    /** Loads early what [languages] asks for, in the background. Safe to call often. */
+    fun prepare() {
+        val wanted = languages ?: return
+        if (!asked.compareAndSet(false, true)) return
+        worker.execute {
+            asked.set(false)
+            runCatching { shelf.ahead { wanted().filter(::hasModel).map { modelKeyFor(it) + if (namesFor(it) != null) HINTS else "" } } }
+                .onFailure { Log.w(PERF_TAG, "early loading failed: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Android asks for memory. Never waits. */
+    fun memoryIsLow(what: SpeechMemory.LetGo) {
+        if (languages == null || what == SpeechMemory.LetGo.NOTHING) return
+        val low = what == SpeechMemory.LetGo.ALL
+        if (low) shelf.memoryIsLow()
+        worker.execute { runCatching { shelf.letGo(onlyUnused = !low || speaking()) } }
+        if (low) worker.schedule(Runnable { prepare() }, ModelShelf.CALM_MS + 1_000, TimeUnit.MILLISECONDS)
+    }
+
+    private fun lookIn(ms: Long) {
+        if (languages == null) return
+        worker.execute {
+            nextLook?.cancel(false)
+            nextLook = worker.schedule(Runnable { runCatching { look() } }, ms, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Once a minute while a model is loaded, because newer Android versions hardly say any more that memory is low. */
+    private fun look() {
+        if (shelf.count == 0) return
+        if (phone().low) memoryIsLow(SpeechMemory.LetGo.ALL)
+        lookIn(shelf.letGoIdle() ?: ModelShelf.IDLE_MS)
+    }
+
+    private fun loadedNow(model: Loaded, tookMs: Long, ahead: Boolean) {
+        onLoaded(ModelShelf.family(model.key), model.language, tookMs, model.cores, shelf.count, if (ahead) "ahead" else "sentence")
+        lookIn(ModelShelf.IDLE_MS)
+        // Hears a second of hiss, so that no note of the guards is left behind when the app ends before the first sentence.
+        if (ahead) runCatching {
+            hear(model.recognizer, hiss(), 16_000, if (model.hints) namesFor(model.language)?.let(NameHints::line) else null)
+            worked(model)
+        }.onFailure { Log.w(PERF_TAG, "the first try failed: ${it.javaClass.simpleName}") }
+    }
+
+    private fun worked(model: Loaded) {
+        if (model.hints && !model.hintsProven) {
+            model.hintsProven = true
+            hintGuard.worked()
+        }
+        if (model.fromApp) inApp.worked()
+    }
+
+    /** Null: the model for [language] is loaded without hints. */
+    private fun namesFor(language: String): List<String>? = if (language == "en" && hintGuard.mayTry()) runCatching { names() }.getOrNull() else null
+
+    private fun hiss() = java.util.Random(1).let { r -> FloatArray(16_000) { (r.nextFloat() - 0.5f) / 50 } }
 
     // IndicConformer wrappers are per language (each one is a thin graph over the shared encoder
     // weights), so switching language means a new recognizer; the same language reuses it.
@@ -100,35 +207,29 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private fun filesFor(language: String) = if (language == "en") englishFiles() else indicConformerFiles(language)
 
-    private fun getRecognizer(language: String, withHints: Boolean): OfflineRecognizer? = synchronized(LOADING) { loaded(language, withHints) }
-
-    private fun loaded(language: String, withHints: Boolean): OfflineRecognizer? {
-        val modelKey = modelKeyFor(language) + if (withHints) HINTS else ""
+    private fun getRecognizer(language: String, withHints: Boolean): Loaded? {
+        val modelKey = modelKeyFor(language)
         if (modelKey.isEmpty()) {
             Log.e(PERF_TAG, "no speech model for language=$language")
             return null
         }
+        return shelf.take(modelKey + if (withHints) HINTS else "")
+    }
 
-        // Reuse the currently loaded model
-        if (recognizer != null && currentModelKey == modelKey) {
-            return recognizer!!
-        }
+    private fun load(key: String, cores: Int): Loaded? =
+        synchronized(LOADING) { loaded(if (key.startsWith("ic-")) key.removePrefix("ic-") else "en", key.endsWith(HINTS), cores) }
 
-        // Release previous model before loading another (two IndicConformer sessions would need ~2x RAM)
-        recognizer?.release()
-        recognizer = null
-        currentModelKey = ""
-        hintsLoaded = false
-
+    private fun loaded(language: String, withHints: Boolean, cores: Int): Loaded? {
         // Read from the app's private files folder by absolute path. The engine ends the whole app when a file is missing, so look first.
         val files = filesFor(language)
+        val fromApp: Boolean
         val modelConfig = run {
             val missing = files.missing
             if (missing.isNotEmpty()) {
                 Log.e(PERF_TAG, "speech files missing for language=$language: $missing")
                 return null
             }
-            val place = if (files.weightsInApp) inApp.place(files.folder!!, files.parts[0]) ?: return unpackInstead(language, withHints) else null
+            val place = if (files.weightsInApp) inApp.place(files.folder!!, files.parts[0]) ?: return unpackInstead(language, withHints, cores) else null
             fromApp = place != null
             val paths = files.parts.map { it.absolutePath }.toMutableList()
             if (place != null) paths[0] = place.graph
@@ -137,43 +238,41 @@ class SpeechRecognizerManager(private val context: Context) {
                 transducer = OfflineTransducerModelConfig(encoder = paths[0], decoder = paths[1], joiner = paths[2]),
                 tokens = files.tokens.absolutePath,
                 modelType = "nemo_transducer",
-                numThreads = 2,
+                numThreads = cores,
                 provider = provider
             ) else OfflineModelConfig(
                 nemo = OfflineNemoEncDecCtcModelConfig(model = paths[0]),
                 tokens = files.tokens.absolutePath,
-                numThreads = 2,
+                numThreads = cores,
                 provider = provider
             )
         }
 
         // PERF-INSTRUMENTATION (temporary): model construction cost, first load vs reuse.
         val loadStartMs = SystemClock.elapsedRealtime()
-        if (withHints) recognizer = withNameHints(modelConfig, files)
-        hintsLoaded = recognizer != null
-        if (withHints) onHints(hintsLoaded, SystemClock.elapsedRealtime() - loadStartMs)
-        recognizer = recognizer ?: try {
+        val hinted = if (withHints) withNameHints(modelConfig, files) else null
+        if (withHints) onHints(hinted != null, SystemClock.elapsedRealtime() - loadStartMs)
+        val recognizer = hinted ?: try {
             OfflineRecognizer(assetManager = null, config = OfflineRecognizerConfig(modelConfig = modelConfig))
         } catch (e: Exception) {
-            if (!fromApp) throw e
+            // With too little memory it says nothing about the weights inside the app.
+            if (!fromApp || phone().low) throw e
             // Then it was not the fault of the hints either.
             hintGuard.forget()
-            return unpackInstead(language, withHints)
+            return unpackInstead(language, withHints, cores)
         }
-        Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")
-
         // Without its hints it is the ordinary one, and need not be loaded again as that.
-        currentModelKey = if (hintsLoaded) modelKey else modelKey.removeSuffix(HINTS)
-
-        return recognizer!!
+        val modelKey = modelKeyFor(language) + if (hinted != null) HINTS else ""
+        Log.d(PERF_TAG, "model load key=$modelKey deltaMs=${SystemClock.elapsedRealtime() - loadStartMs}")
+        return Loaded(modelKey, language, recognizer, cores, fromApp, hints = hinted != null)
     }
 
     /** The weights cannot be read inside the app on this phone. They are unpacked from now on; an older model may help out meanwhile. */
-    private fun unpackInstead(language: String, withHints: Boolean): OfflineRecognizer? {
+    private fun unpackInstead(language: String, withHints: Boolean, cores: Int): Loaded? {
         inApp.failed()
         SpeechSetup.start(context, again = true)
         val files = filesFor(language)
-        return if (files.complete) loaded(language, withHints) else null
+        return if (files.complete) loaded(language, withHints, cores) else null
     }
 
     /**
@@ -181,9 +280,8 @@ class SpeechRecognizerManager(private val context: Context) {
      * hiss. Only then may the files of an older version go.
      */
     fun provesItself(): Boolean = try {
-        val hiss = java.util.Random(1).let { r -> FloatArray(16_000) { (r.nextFloat() - 0.5f) / 50 } }
         listOf("en", "hi").all { language ->
-            hasModel(language) && !filesFor(language).old && getRecognizer(language, withHints = false) != null && run { recognizeAudio(hiss, 16_000, language); !filesFor(language).old }
+            hasModel(language) && !filesFor(language).old && getRecognizer(language, withHints = false) != null && run { recognizeAudio(hiss(), 16_000, language); !filesFor(language).old }
         }
     } catch (e: Exception) {
         Log.w(PERF_TAG, "speech did not prove itself: ${e.javaClass.simpleName}")
@@ -203,7 +301,6 @@ class SpeechRecognizerManager(private val context: Context) {
                 made.writeText(wanted)
             }
         }
-        hintsProven = false
         hintGuard.begin()
         OfflineRecognizer(
             assetManager = null,
@@ -215,8 +312,11 @@ class SpeechRecognizerManager(private val context: Context) {
         )
     } catch (e: Exception) {
         Log.w(PERF_TAG, "name hints do not work here: ${e.javaClass.simpleName}")
-        hintGuard.failed()
+        if (phone().low) hintGuard.forget() else hintGuard.failed()
         null
+    } catch (e: OutOfMemoryError) {
+        hintGuard.forget() // not the fault of the hints
+        throw e
     }
 
     fun recognizeAudio(
@@ -231,22 +331,20 @@ class SpeechRecognizerManager(private val context: Context) {
         val getStartMs = SystemClock.elapsedRealtime()
         // No model (unsupported language or IndicConformer files not pushed): empty text, the
         // editor still opens and the user can type.
-        val contacts = if (language == "en" && hintGuard.mayTry()) runCatching { names() }.getOrNull() else null
-        val currentRecognizer = getRecognizer(language, withHints = contacts != null) ?: return ""
+        val contacts = namesFor(language)
+        val model = getRecognizer(language, withHints = contacts != null) ?: return ""
+        val currentRecognizer = model.recognizer
         val loadMs = SystemClock.elapsedRealtime() - getStartMs
-        val hints = if (contacts != null && hintsLoaded) NameHints.line(contacts) else null
+        val hints = if (contacts != null && model.hints) NameHints.line(contacts) else null
         val decodeStartMs = SystemClock.elapsedRealtime()
         val second = SecondTry(language, sampleRate, SystemClock::elapsedRealtime)
         val text = LongSound.pieces(samples, sampleRate).map { piece ->
             second.hear(if (piece.count() == samples.size) samples else samples.copyOfRange(piece.first, piece.last + 1)) { hear(currentRecognizer, it, sampleRate, hints) }
         }.filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
         if (second.silent) onSecondTry(language, second.tried, second.success, second.tookMs, audioMs)
-        if (hintsLoaded && !hintsProven) {
-            hintsProven = true
-            hintGuard.worked()
-        }
-        if (fromApp) inApp.worked()
+        worked(model)
         val decodeMs = SystemClock.elapsedRealtime() - decodeStartMs
+        onWritten(language, audioMs, decodeMs, model.cores, shelf.count)
         Log.d(
             PERF_TAG,
             "decode lang=$language audioMs=$audioMs loadMs=$loadMs decodeMs=$decodeMs " +
@@ -266,11 +364,10 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    fun release() {
-        recognizer?.release()
-        recognizer = null
-        currentModelKey = ""
-    }
+    /** One at a time. No model that [block] uses is freed before it returns. */
+    fun <R> sentence(block: () -> R): R = shelf.sentence(block)
+
+    fun release() = shelf.clear()
 
     companion object {
         private const val HINTS = "+names"

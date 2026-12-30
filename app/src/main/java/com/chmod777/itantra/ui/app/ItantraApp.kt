@@ -96,6 +96,7 @@ sealed interface Route {
     data object Setup : Route
     data object Licences : Route
     data object Experimental : Route
+    data object Advanced : Route
 
     data object ReportProblem : Route
 
@@ -152,6 +153,7 @@ private fun encodeRoute(route: Route): String = when (route) {
     Route.Setup -> "setup"
     Route.Licences -> "licences"
     Route.Experimental -> "experimental"
+    Route.Advanced -> "advanced"
     Route.SosActive -> "sosactive"
     Route.IncomingSos -> "sosincoming"
     Route.ReportProblem -> "report"
@@ -176,6 +178,7 @@ private fun decodeRoute(value: String): Route = when {
     value == "setup" -> Route.Setup
     value == "licences" -> Route.Licences
     value == "experimental" -> Route.Experimental
+    value == "advanced" -> Route.Advanced
     value == "sosactive" -> Route.SosActive
     value == "sosincoming" -> Route.IncomingSos
     value == "report" -> Route.ReportProblem
@@ -515,7 +518,8 @@ fun ITantraApp(stack: SnapshotStateList<Route>, modifier: Modifier = Modifier, o
                 modifier = modifier
             )
 
-            Route.Experimental -> ExperimentalScreen(state.contacts, onBack = ::pop, modifier = modifier)
+            Route.Experimental -> ExperimentalScreen(state.contacts, onBack = ::pop, modifier = modifier, onAdvanced = { push(Route.Advanced) })
+            Route.Advanced -> AdvancedScreen(onBack = ::pop, modifier = modifier)
 
             is Route.Contact -> {
                 val contact = state.contacts.firstOrNull { it.nodeId.toHex() == route.nodeIdHex }

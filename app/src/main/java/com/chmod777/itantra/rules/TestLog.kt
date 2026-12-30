@@ -15,7 +15,7 @@ object TestLog {
             "lang source chars audio_ms took_ms at " +
             "switch on " +
             "tx rx dbm phy heard_ago_ms sent arrived waiting " +
-            "through_phones times"
+            "through_phones times cores models free_mb peak_mb"
         ).split(' ').toSet()
 
     /** `"name":value`, as [com.chmod777.itantra.metrics.JsonlMetricsRecorder] writes it. */

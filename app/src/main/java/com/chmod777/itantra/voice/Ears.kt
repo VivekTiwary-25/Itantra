@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import speech.SecondTry
+import speech.SpeechNotLoaded
 
 /**
  * The open microphone with the speech model behind it, for dictation and for a live session. One
@@ -31,6 +32,8 @@ internal object Ears {
         /** Someone clearly spoke, but no text came of it. An empty [onPiece] follows. */
         fun onSpeechMissed() = Unit
         fun onMicrophoneLost()
+        /** There is no memory for the speech model. [onPiece] still follows, without a text. */
+        fun onNoMemory()
     }
 
     private class Spoken(val samples: ShortArray, val language: String, val owner: Owner)
@@ -48,7 +51,8 @@ internal object Ears {
             for (spoken in pieces) {
                 val started = SystemClock.elapsedRealtime()
                 val text = runCatching { CaptureSession.written(CaptureSession.speech.transcribe(spoken.samples, spoken.language), spoken.language) }
-                    .onFailure { Log.e(LATENCY_TAG, "piece failed lang=${spoken.language}", it) }.getOrDefault("")
+                    .onFailure { Log.e(LATENCY_TAG, "piece failed lang=${spoken.language}", it) }
+                    .onFailure { if (it is SpeechNotLoaded) withContext(Dispatchers.Main) { spoken.owner.onNoMemory() } }.getOrDefault("")
                 NetworkingRuntime.metrics.record(
                     "piece_heard", mapOf("lang" to spoken.language, "audio_ms" to spoken.samples.size / 16, "took_ms" to SystemClock.elapsedRealtime() - started, "chars" to text.length),
                 )

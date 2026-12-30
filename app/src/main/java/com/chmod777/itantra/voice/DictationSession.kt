@@ -170,6 +170,14 @@ internal object DictationSession : Ears.Owner {
         changes++
     }
 
+    override fun onNoMemory() {
+        // From a message that has been sent or thrown away since.
+        if (working == 0) return
+        // A sentence is missing now, so the rest does not go out by itself.
+        touch()
+        error = CaptureError.NO_MEMORY
+    }
+
     override fun onMicrophoneLost() {
         listening = false
         speaking = false

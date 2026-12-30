@@ -2,6 +2,7 @@ package speech
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.FileNotFoundException
 import kotlin.concurrent.thread
@@ -14,6 +15,16 @@ object SpeechSetup {
     @Volatile private var running = false
 
     val state: StateFlow<SpeechFiles.State> get() = files.state
+
+    private var working = 0
+    private val mutableSettled = MutableStateFlow(false)
+    /** Copying is over, and so is the check after an update, which loads models of its own. Only then may others be loaded early. */
+    internal val settled: StateFlow<Boolean> = mutableSettled
+
+    @Synchronized
+    private fun finished() {
+        if (--working == 0) mutableSettled.value = true
+    }
 
     /**
      * Safe to call often. Tries again after a failure, for example when the phone was full. [again]: look once more
@@ -34,6 +45,8 @@ object SpeechSetup {
         }
         if (running || (!again && files.state.value.let { it == SpeechFiles.State.Ready || it == SpeechFiles.State.NotIncluded })) return
         running = true
+        working++
+        mutableSettled.value = false
         thread(name = "speech files", priority = Thread.MIN_PRIORITY + 1) {
             val started = System.nanoTime()
             val result = files.install()
@@ -45,6 +58,7 @@ object SpeechSetup {
                 if (proven) files.forgetOld()
                 Log.i(TAG, if (proven) "old files deleted" else "old files kept")
             }
+            finished()
         }
     }
 }

@@ -45,6 +45,9 @@ internal enum class CaptureError(val message: String, val action: String?) {
 
     MIC_LOST("The microphone stopped. Another app may be using it.", null),
 
+    /** The model could not be loaded. The next sentence tries again. */
+    NO_MEMORY("Not enough free memory for speech right now. Close other apps, or type.", null),
+
     /** The engine itself failed. Different from hearing nothing, because the fix is different. */
     TRANSCRIBE_FAILED("Could not turn that into text.", "TRY AGAIN"),
 }

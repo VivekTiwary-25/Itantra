@@ -4,7 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** The switches on the page "Experimental". Each one is on its own, and is kept over updates. */
+/** The switches on the pages "Experimental" and "Advanced". Each one is on its own, and is kept over updates. */
 object Experiments {
     /** Messages are counted from here on: since a switch was last changed. So each way of sending gets its own count. */
     @Volatile var countingSinceWallMs = 0L
@@ -16,7 +16,7 @@ object Experiments {
     }
 
     /** One switch. [name] is also what the test log calls it. */
-    class Experiment internal constructor(val name: String, private val normally: Boolean) {
+    class Experiment internal constructor(val name: String, private val normally: Boolean, private val changesSending: Boolean = true) {
         private val mutableOn = MutableStateFlow(normally)
         val on: StateFlow<Boolean> = mutableOn
 
@@ -30,7 +30,7 @@ object Experiments {
             if (value == mutableOn.value) return
             prefs?.edit()?.putBoolean(name, value)?.apply()
             mutableOn.value = value
-            startCounting()
+            if (changesSending) startCounting()
             note()
         }
     }
@@ -44,7 +44,13 @@ object Experiments {
     /** The English model is told the names of contacts and cities. */
     val nameHints = Experiment("name_hints", normally = true)
 
-    val all: List<Experiment> = listOf(longRange, highPower, nameHints)
+    /** The speech model of the chosen language is loaded when the app comes to the front, and not with the first sentence. */
+    val loadAtStart = Experiment("load_at_start", normally = true, changesSending = false)
+
+    /** Both speech models stay in memory, on more cores. Without effect when [loadAtStart] is off. */
+    val highPerformance = Experiment("high_performance", normally = false, changesSending = false)
+
+    val all: List<Experiment> = listOf(longRange, highPower, nameHints, loadAtStart, highPerformance)
 
     private var prefs: android.content.SharedPreferences? = null
 

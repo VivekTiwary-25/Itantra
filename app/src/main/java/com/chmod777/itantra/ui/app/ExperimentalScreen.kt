@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 
 /** Things that are being tried out. Each has a switch of its own. */
 @Composable
-internal fun ExperimentalScreen(contacts: List<TrustedContact>, onBack: () -> Unit, modifier: Modifier = Modifier) = Column(
+internal fun ExperimentalScreen(contacts: List<TrustedContact>, onBack: () -> Unit, modifier: Modifier = Modifier, onAdvanced: () -> Unit = {}) = Column(
     modifier.fillMaxSize().background(Ink.night).statusBarsPadding().navigationBarsPadding()
 ) {
     TopBar(title = "Experimental", onBack = onBack)
@@ -53,6 +53,32 @@ internal fun ExperimentalScreen(contacts: List<TrustedContact>, onBack: () -> Un
         NameHintsSwitch()
         Spacer(Modifier.height(22.dp))
         ConnectedPhones(contacts)
+        Spacer(Modifier.height(14.dp))
+        LinkRow("Advanced", "How speech uses memory and battery.", onAdvanced)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** How speech uses the phone. */
+@Composable
+internal fun AdvancedScreen(onBack: () -> Unit, modifier: Modifier = Modifier) = Column(
+    modifier.fillMaxSize().background(Ink.night).statusBarsPadding().navigationBarsPadding()
+) {
+    TopBar(title = "Advanced", onBack = onBack)
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        val atStart by Experiments.loadAtStart.on.collectAsState()
+        val fast by Experiments.highPerformance.on.collectAsState()
+        val oneKept by CaptureSession.speech.oneKept.collectAsState()
+        SwitchRow("Load speech at start", "Speech is ready faster. Turn it off on phones with little memory.", atStart, onChange = Experiments.loadAtStart::set)
+        Spacer(Modifier.height(8.dp))
+        SwitchRow(
+            "High performance",
+            if (atStart) "Faster speech. Needs more memory and battery." else "Needs “Load speech at start”.",
+            checked = fast && atStart, enabled = atStart, onChange = Experiments.highPerformance::set,
+        )
+        if (fast && atStart && oneKept) {
+            Text("Not enough free memory for both languages. One is kept ready.", color = Ink.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

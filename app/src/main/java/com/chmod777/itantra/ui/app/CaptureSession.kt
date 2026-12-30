@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import speech.SpeechEngine
 import speech.SpeechFiles
+import speech.SpeechNotLoaded
 import speech.SpeechSetup
 import java.io.File
 
@@ -77,7 +78,8 @@ internal object CaptureSession {
             engine.onSecondTry { language, tried, success, tookMs, audioMs ->
                 NetworkingRuntime.metrics.record("second_try", mapOf("lang" to language, "on" to tried, "success" to success, "took_ms" to tookMs, "audio_ms" to audioMs))
             }
-            scope.launch { Experiments.nameHints.on.drop(1).collect { engine.forgetNameTrouble() } }
+            scope.launch { Experiments.nameHints.on.drop(1).collect { engine.forgetNameTrouble(); engine.prepare() } }
+            SpeechAhead.start(app, engine, scope)
         }
     }
 
@@ -190,7 +192,7 @@ internal object CaptureSession {
                 written(speech.transcribe(file.absolutePath, languageCode), languageCode)
             } catch (e: Throwable) {
                 Log.e(LATENCY_TAG, "[$source] transcribe failed lang=$languageCode", e)
-                captureError = CaptureError.TRANSCRIBE_FAILED
+                captureError = if (e is SpeechNotLoaded) CaptureError.NO_MEMORY else CaptureError.TRANSCRIBE_FAILED
                 isTranscribing = false
                 return@launch
             }
